@@ -102,6 +102,23 @@ function lerToken(request) {
 // WORKER PRINCIPAL
 // ==========================================
 export default {
+
+  // Renovação automática das rotinas mensais
+  async scheduled(event, env, ctx) {
+    const sql = neon(env.DATABASE_URL);
+
+    const resultado = await sql`
+      SELECT public.gerar_rotinas_mensais()
+      AS total_gerado
+    `;
+
+    console.log(
+      'Renovação mensal:',
+      resultado[0].total_gerado,
+      'registros gerados.'
+    );
+  },
+
   async fetch(request, env, ctx) {
     const corsHeaders = getCorsHeaders(request);
 

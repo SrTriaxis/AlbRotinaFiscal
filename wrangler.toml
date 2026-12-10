@@ -1,3 +1,6 @@
-name = "albotrinafiscal"
+name = "albrotinafiscal"
 main = "worker.js"
 compatibility_date = "2024-03-01"
+
+[triggers]
+crons = ["5 3 1 * *"]
