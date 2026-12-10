@@ -87,15 +87,28 @@ async function verificarSenha(senha, hashArmazenado) {
   return novoHashHex === hashHex;
 }
 
-function gerarToken(usuario) {
-  return btoa(JSON.stringify({ id: usuario.id, is_master: usuario.is_master }));
+// Sessões assinadas; a chave usa um segredo já existente no Worker.
+async function chaveSessao(env) {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode('alb-session-v1:' + (env.SESSION_SECRET || env.DATABASE_URL)), {name:'HMAC', hash:'SHA-256'}, false, ['sign','verify']);
 }
-
-function lerToken(request) {
-  const cookie = request.headers.get("Cookie") || "";
-  const match = cookie.match(/token=([^;]+)/);
-  if (!match) return null;
-  try { return JSON.parse(atob(match[1])); } catch { return null; }
+async function gerarToken(usuario, env) {
+  const payload = btoa(JSON.stringify({id: usuario.id, exp: Date.now() + 604800000}));
+  const assinatura = await crypto.subtle.sign('HMAC', await chaveSessao(env), new TextEncoder().encode(payload));
+  return payload + '.' + btoa(String.fromCharCode(...new Uint8Array(assinatura)));
+}
+async function lerToken(request, env, sql) {
+  try {
+    const token = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)token=([^;]+)/)?.[1];
+    if (!token) return null;
+    const partes = token.split('.');
+    if (partes.length !== 2) return null;
+    const [payload, assinatura] = partes;
+    if (!await crypto.subtle.verify('HMAC', await chaveSessao(env), Uint8Array.from(atob(assinatura), c => c.charCodeAt(0)), new TextEncoder().encode(payload))) return null;
+    const dados = JSON.parse(atob(payload));
+    if (!Number.isInteger(dados.id) || !(dados.exp > Date.now())) return null;
+    const usuarios = await sql`SELECT id, nome, is_master FROM usuarios WHERE id = ${dados.id}`;
+    return usuarios[0] || null;
+  } catch { return null; }
 }
 
 // ==========================================
@@ -148,7 +161,7 @@ export default {
           return new Response(JSON.stringify({ erro: "E-mail ou senha inválidos" }), { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } });
         }
 
-        const token = gerarToken(usuario);
+        const token = await gerarToken(usuario, env);
         const cookieHeader = `token=${token}; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=604800`;
 
         return new Response(JSON.stringify({ sucesso: true, is_master: usuario.is_master }), {
@@ -160,7 +173,7 @@ export default {
     }
 
     if (url.pathname === '/api/auth/me' && request.method === 'GET') {
-      const usuario = lerToken(request);
+      const usuario = await lerToken(request, env, sql);
       if (!usuario) return new Response(JSON.stringify({ erro: "Não autenticado" }), { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } });
       return new Response(JSON.stringify(usuario), { headers: { "Content-Type": "application/json", ...corsHeaders } });
     }
@@ -174,7 +187,7 @@ export default {
     // ==========================================
     // A PARTIR DAQUI, TUDO EXIGE LOGIN
     // ==========================================
-    const usuarioLogado = lerToken(request);
+    const usuarioLogado = await lerToken(request, env, sql);
     if (!usuarioLogado) {
       return new Response(JSON.stringify({ erro: "Acesso negado. Faça login." }), { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } });
     }
@@ -185,6 +198,35 @@ export default {
     if (url.pathname.startsWith('/api/usuarios')) {
       if (!usuarioLogado.is_master) {
         return new Response(JSON.stringify({ erro: "Apenas o Master pode gerenciar usuários." }), { status: 403, headers: { "Content-Type": "application/json", ...corsHeaders } });
+      }
+
+      const rotaPermissoes = url.pathname.match(/^\/api\/usuarios\/(\d+)\/permissoes$/);
+      if (rotaPermissoes) {
+        const id = Number(rotaPermissoes[1]);
+        const resposta = (dados, status = 200) => new Response(JSON.stringify(dados), { status, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+        try {
+          const usuarios = await sql`SELECT id FROM usuarios WHERE id = ${id}`;
+          if (!usuarios.length) return resposta({ erro: 'Usuário não encontrado' }, 404);
+          if (request.method === 'GET') {
+            const linhas = await sql`SELECT permissao FROM permissoes_usuarios WHERE usuario_id = ${id} ORDER BY permissao`;
+            return resposta(linhas.map(l => l.permissao));
+          }
+          if (request.method === 'PUT') {
+            const { permissoes } = await request.json();
+            const permitidas = ['ver_dashboard', 'ver_empresas', 'criar_empresa', 'editar_empresa', 'excluir_empresa', 'marcar_rotinas', 'alocar_tarefas', 'editar_regras', 'gerenciar_usuarios'];
+            if (!Array.isArray(permissoes) || permissoes.some(p => !permitidas.includes(p))) return resposta({ erro: 'Permissões inválidas' }, 400);
+            const lista = [...new Set(permissoes)];
+            await sql.transaction([
+              sql`DELETE FROM permissoes_usuarios WHERE usuario_id = ${id} AND permissao = ANY(${permitidas}::varchar[])`,
+              ...lista.map(p => sql`INSERT INTO permissoes_usuarios (usuario_id, permissao) VALUES (${id}, ${p})`)
+            ]);
+            return resposta({ sucesso: true });
+          }
+          return resposta({ erro: 'Método inválido' }, 405);
+        } catch (erro) {
+          console.error('Erro nas permissões:', erro);
+          return resposta({ erro: 'Erro ao processar permissões' }, 500);
+        }
       }
 
       if (url.pathname === '/api/usuarios' && request.method === 'GET') {
@@ -293,6 +335,59 @@ export default {
     // ==========================================
     // ROTAS DE ROTINAS E LOG
     // ==========================================
+    // ALOCAÇÃO DE ROTINAS
+    const responder = (dados, status = 200) => new Response(JSON.stringify(dados), {status, headers: {'Content-Type':'application/json', ...corsHeaders}});
+    if (['/api/rotinas/alocacao', '/api/rotinas/alocadores', '/api/rotinas/permissao-alocacao'].includes(url.pathname)) {
+      try {
+        const permissoes = await sql`SELECT permissao FROM permissoes_usuarios WHERE usuario_id = ${usuarioLogado.id} AND permissao = 'alocar_tarefas'`;
+        const podeAlocar = !!usuarioLogado.is_master || permissoes.length > 0;
+        if (url.pathname === '/api/rotinas/permissao-alocacao' && request.method === 'GET') return responder({podeAlocar});
+        if (url.pathname === '/api/rotinas/alocadores' && request.method === 'GET') {
+          if (!podeAlocar) return responder({erro:'Sem permissão para alocar'}, 403);
+          return responder(await sql`SELECT id, nome FROM usuarios ORDER BY nome`);
+        }
+        if (url.pathname !== '/api/rotinas/alocacao' || !['POST','DELETE'].includes(request.method)) return responder({erro:'Método inválido'}, 405);
+        const dados = await request.json();
+        const empresaId = Number(dados.empresaId);
+        const obrigacaoId = dados.obrigacaoId;
+        const comp = dados.competencia;
+        if (!Number.isInteger(empresaId) || empresaId <= 0 || typeof obrigacaoId !== 'string' || !obrigacaoId.trim() || !competenciaValida(comp)) return responder({erro:'Identificação da rotina inválida'}, 400);
+        if (request.method === 'POST') {
+          if (!podeAlocar) return responder({erro:'Sem permissão para alocar'}, 403);
+          const destino = Number(dados.alocado_para);
+          if (!Number.isInteger(destino) || destino <= 0) return responder({erro:'Usuário inválido'}, 400);
+          const resultado = await sql`
+            WITH alvo AS (SELECT id, nome FROM usuarios WHERE id = ${destino}),
+            alterada AS (
+              UPDATE rotinas r SET alocado_para = alvo.id, alocado_por = ${usuarioLogado.id}, alocado_em = NOW(), atualizado_em = NOW()
+              FROM alvo WHERE r.empresa_id = ${empresaId} AND r.obrigacao_id = ${obrigacaoId} AND r.competencia = ${comp}
+              AND NOT r.concluida AND NOT r.nao_aplicavel AND r.alocado_para IS NULL
+              RETURNING r.*, alvo.nome AS destino_nome
+            ), registro AS (
+              INSERT INTO rotinas_log (empresa_id, obrigacao_id, competencia, acao, usuario_id, usuario_nome, valor)
+              SELECT empresa_id, obrigacao_id, competencia, 'alocou', ${usuarioLogado.id}, ${usuarioLogado.nome}, 'Alocou para ' || destino_nome FROM alterada
+            ) SELECT * FROM alterada`;
+          if (!resultado.length) return responder({erro:'Rotina indisponível, inexistente ou usuário inválido'}, 409);
+          return responder({sucesso:true, rotina:resultado[0]});
+        }
+        const resultado = await sql`
+          WITH alterada AS (
+            UPDATE rotinas SET alocado_para = NULL, alocado_por = NULL, alocado_em = NULL, atualizado_em = NOW()
+            WHERE empresa_id = ${empresaId} AND obrigacao_id = ${obrigacaoId} AND competencia = ${comp}
+              AND alocado_por = ${usuarioLogado.id} AND alocado_para IS NOT NULL AND NOT concluida
+            RETURNING *
+          ), registro AS (
+            INSERT INTO rotinas_log (empresa_id, obrigacao_id, competencia, acao, usuario_id, usuario_nome, valor)
+            SELECT empresa_id, obrigacao_id, competencia, 'desalocou', ${usuarioLogado.id}, ${usuarioLogado.nome}, 'Liberou a tarefa' FROM alterada
+          ) SELECT * FROM alterada`;
+        if (!resultado.length) return responder({erro:'Somente quem alocou pode liberar uma tarefa pendente'}, 409);
+        return responder({sucesso:true, rotina:resultado[0]});
+      } catch (erro) {
+        console.error('Erro na alocação:', erro);
+        return responder({erro:'Erro ao processar alocação'}, 500);
+      }
+    }
+
     if (url.pathname === '/api/rotinas/progresso' && request.method === 'GET') {
       try {
         const comp = resolverCompetencia(request);
@@ -358,7 +453,7 @@ export default {
           console.error('Erro ao buscar nome do usuário:', e);
         }
 
-        await sql`
+        const rotinaSalva = await sql`
           INSERT INTO rotinas (
              empresa_id, obrigacao_id, nome, competencia,
              concluida, concluida_em, concluida_por_id, concluida_por_nome, valor, canal_envio, nao_aplicavel, opcoes_selecionadas, valores_impostos
@@ -387,7 +482,10 @@ export default {
             opcoes_selecionadas = COALESCE(EXCLUDED.opcoes_selecionadas, rotinas.opcoes_selecionadas),
             valores_impostos = COALESCE(EXCLUDED.valores_impostos, rotinas.valores_impostos),
             atualizado_em = NOW()
+          WHERE rotinas.alocado_para IS NULL OR rotinas.alocado_para = ${usuarioLogado.id}
+          RETURNING id
         `;
+        if (!rotinaSalva.length) return responder({erro: "Tarefa alocada para outro usuário"}, 403);
 
         // ==========================================
         // LÓGICA DE LOG DETALHADO (NOVO)
@@ -432,9 +530,12 @@ export default {
         const comp = resolverCompetencia(request);
 
         const rotinas = await sql`
-          SELECT * FROM rotinas
-          WHERE empresa_id = ${empresaId} AND competencia = ${comp}
-          ORDER BY nome
+          SELECT r.*, destino.nome AS alocado_para_nome, autor.nome AS alocado_por_nome
+          FROM rotinas r
+          LEFT JOIN usuarios destino ON destino.id = r.alocado_para
+          LEFT JOIN usuarios autor ON autor.id = r.alocado_por
+          WHERE r.empresa_id = ${empresaId} AND r.competencia = ${comp}
+          ORDER BY r.nome
         `;
         return new Response(JSON.stringify(rotinas), { headers: { "Content-Type": "application/json", ...corsHeaders } });
       } catch (erro) {

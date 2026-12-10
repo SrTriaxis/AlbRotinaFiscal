@@ -16,6 +16,14 @@
   (async function verificarLogin() {
     try {
       const API_URL = 'https://albrotinafiscal.contato-782.workers.dev';
+
+      const fetch = (url, options = {}) =>
+          window.fetch(url, {
+              ...options,
+              credentials: 'include'
+          });
+
+
       const r = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
       
       if (!r.ok) {
@@ -86,6 +94,7 @@ const ACOES_SISTEMA = [
     { id: 'editar_empresa', nome: 'Editar Empresas' },
     { id: 'excluir_empresa', nome: 'Excluir Empresas' },
     { id: 'marcar_rotinas', nome: 'Dar baixa em Rotinas Fiscais (Checklist)' },
+    { id: 'alocar_tarefas', nome: 'Alocar tarefas fiscais' },
     { id: 'editar_regras', nome: 'Editar Regras Fiscais' },
     { id: 'gerenciar_usuarios', nome: 'Gerenciar Usuários e Permissões' }
 ];
@@ -128,20 +137,36 @@ function renderizarTelaPermissoes(permissoesAtuais) {
 }
 
 async function salvarPermissoes() {
-    if (!usuarioSelecionado) return alert("Selecione um usuário primeiro.");
+    if (!usuarioSelecionado) {
+        return alert("Selecione um usuário primeiro.");
+    }
 
-    const checkboxes = document.querySelectorAll('#lista-permissoes input[type="checkbox"]:checked');
-    const permissoesSelecionadas = Array.from(checkboxes).map(cb => cb.value);
+    const checkboxes = document.querySelectorAll(
+        '#lista-permissoes input[type="checkbox"]:checked'
+    );
+
+    const permissoesSelecionadas = Array.from(checkboxes)
+        .map(cb => cb.value);
 
     try {
-        await fetch(`${API_URL}/api/usuarios/${usuarioSelecionado}/permissoes`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ permissoes: permissoesSelecionadas })
-        });
+        const resp = await fetch(
+            `${API_URL}/api/usuarios/${usuarioSelecionado}/permissoes`,
+            {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    permissoes: permissoesSelecionadas
+                })
+            }
+        );
+
+        if (!resp.ok) {
+            throw new Error("Falha ao salvar permissões.");
+        }
+
         alert("Permissões salvas!");
     } catch (e) {
-        alert("Erro ao salvar permissões.");
+        alert("Erro ao salvar permissões: " + e.message);
     }
 }
 

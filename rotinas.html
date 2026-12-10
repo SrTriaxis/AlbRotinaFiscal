@@ -133,6 +133,11 @@
     color: var(--ink-2);
     font-size: 1.2rem;
   }
+  .alocacao-info { display:inline-flex; flex-direction:column; gap:2px; font-size:.78rem; color:var(--ink-2); }
+  .alocacao-info strong { color:var(--accent); }
+  .alocacao-btn { flex:none; }
+  .checklist-item:has(input:disabled) { cursor:default; }
+  #dlg-alocacao { width:min(420px, calc(100% - 32px)); }
 </style>
 </head>
 <body>
@@ -151,6 +156,7 @@
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
   <symbol id="i-pie" viewBox="0 0 24 24"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></symbol>
   <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M11 6l-6 6 6 6M19 6l-6 6 6 6"/></symbol>
+  <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M19 8v8M15 12h8"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
@@ -284,6 +290,12 @@
   </div>
 </dialog>
 
+<dialog id="dlg-alocacao" aria-labelledby="alocacao-titulo">
+  <h2 id="alocacao-titulo">Alocar tarefa</h2>
+  <p id="alocacao-sub"></p>
+  <div class="grupo-form" style="margin-top:16px"><label for="alocacao-usuario">Responsável</label><select id="alocacao-usuario"></select></div>
+  <div class="botoes-form" style="margin-top:24px"><button class="btn btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button id="alocacao-confirmar" class="btn btn-primary" onclick="confirmarAlocacao()">Alocar</button></div>
+</dialog>
 <div id="toasts" role="status" aria-live="polite"></div>
 
 <script>
@@ -296,6 +308,48 @@ let paginaRotinas = 1;
 const ITENS_POR_PAGINA = 10;
 let termoBuscaRotinas = "";
 let empresaAberta = null;
+let usuarioAtual = null, podeAlocar = false, alocacaoPendente = null;
+async function carregarPermissaoAlocacao() {
+    try {
+        const [me, perm] = await Promise.all(['/api/auth/me','/api/rotinas/permissao-alocacao'].map(path => fetch(API_URL + path, {credentials:'include'})));
+        if (me.ok) usuarioAtual = await me.json();
+        if (perm.ok) podeAlocar = !!(await perm.json()).podeAlocar;
+    } catch (e) { console.error(e); }
+}
+async function abrirAlocacao(empresaId, obrigacaoId) {
+    const comp = competenciaAtual;
+    try {
+        const r = await fetch(API_URL + '/api/rotinas/alocadores', {credentials:'include'});
+        if (!r.ok) throw new Error('Não foi possível listar usuários.');
+        const usuarios = await r.json();
+        if (empresaAberta?.id !== empresaId || competenciaAtual !== comp) return;
+        alocacaoPendente = {empresaId, obrigacaoId, competencia:comp};
+        $('alocacao-sub').textContent = empresaAberta.nomeFantasia + ' · ' + (OBRIGACOES.find(o=>o.id===obrigacaoId)?.nome || obrigacaoId) + ' · ' + rotuloCompetencia(comp);
+        $('alocacao-usuario').replaceChildren(new Option('Selecione um usuário',''), ...usuarios.map(u=>new Option(u.nome,u.id)));
+        $('dlg-alocacao').showModal();
+    } catch(e) { toast(e.message,true); }
+}
+async function salvarAlocacao(dados, metodo) {
+    try {
+        const r = await fetch(API_URL + '/api/rotinas/alocacao', {method:metodo, credentials:'include', headers:{'Content-Type':'application/json'}, body:JSON.stringify(dados)});
+        const resultado = await r.json();
+        if (!r.ok) throw new Error(resultado.erro || 'Falha na alocação.');
+        toast(metodo === 'POST' ? 'Tarefa alocada!' : 'Tarefa liberada!');
+        return true;
+    } catch(e) { toast(e.message,true); return false; }
+    finally { if (empresaAberta?.id === dados.empresaId && competenciaAtual === dados.competencia) await abrirChecklist(dados.empresaId); }
+}
+async function confirmarAlocacao() {
+    const destino = Number($('alocacao-usuario').value);
+    if (!destino || !alocacaoPendente) return toast('Selecione um usuário.',true);
+    const b = $('alocacao-confirmar'); b.disabled = true;
+    try { if (await salvarAlocacao({...alocacaoPendente, alocado_para:destino}, 'POST')) $('dlg-alocacao').close(); }
+    finally { b.disabled = false; }
+}
+async function desalocarTarefa(empresaId, obrigacaoId) {
+    if (!confirm('Liberar esta tarefa para os demais usuários?')) return;
+    await salvarAlocacao({empresaId, obrigacaoId, competencia:competenciaAtual}, 'DELETE');
+}
 
 let modalIssEmpresaId = null;
 let modalIssCheckboxEl = null;
@@ -466,6 +520,12 @@ async function carregarChecklistDaEmpresa(empresaId) {
         rotinas.forEach(r => {
             cache[r.obrigacao_id] = {
                 concluida: !!r.concluida,
+                nao_aplicavel: !!r.nao_aplicavel,
+                alocado_para: r.alocado_para,
+                alocado_por: r.alocado_por,
+                alocado_para_nome: r.alocado_para_nome,
+                alocado_por_nome: r.alocado_por_nome,
+                alocado_em: r.alocado_em,
                 concluida_em: r.concluida_em || null,
                 concluida_por_nome: r.concluida_por_nome || null,
                valor: r.valor || '',
@@ -487,11 +547,11 @@ async function toggleChecklistNoBanco(empresaId, obrigacaoId, concluida, valor =
             credentials: 'include',
             body: JSON.stringify({ empresaId, obrigacaoId, concluida, competencia: competenciaAtual, valor })
         });
-        if (!resposta.ok) throw new Error('Erro ao atualizar');
+        if (!resposta.ok) { const dados = await resposta.json().catch(()=>({})); throw new Error(dados.erro || 'Erro ao atualizar'); }
         return true;
     } catch (erro) {
         console.error(erro);
-        toast("Erro ao atualizar o checklist no banco.", true);
+        toast(erro.message || "Erro ao atualizar o checklist no banco.", true);
         return false;
     }
 }
@@ -598,6 +658,7 @@ async function abrirHistorico(empresaId, obrigacaoId, nomeObrigacao) {
 
         $('hist-lista').innerHTML = lista.map(h => {
             const marcou = h.acao === 'marcou';
+            const alocacao = ['alocou','desalocou'].includes(h.acao);
             const quem = h.usuario_nome ? esc(h.usuario_nome) : '—';
             const sufixo = obrigacaoId === 'aliquotaIss' ? '%' : '';
             const valorTxt = h.valor ? ` (${esc(h.valor)}${sufixo})` : '';
@@ -608,7 +669,7 @@ async function abrirHistorico(empresaId, obrigacaoId, nomeObrigacao) {
                     </div>
                     <div class="hist-corpo">
                         <div class="hist-acao ${marcou ? 'marcou' : 'desmarcou'}">
-                            ${marcou ? 'Marcou como concluída' : 'Desmarcou'}${valorTxt}
+                            ${alocacao ? esc(h.valor || (h.acao === 'alocou' ? 'Alocou tarefa' : 'Liberou tarefa')) : (marcou ? 'Marcou como concluída' : 'Desmarcou') + valorTxt}
                         </div>
                         <span class="hist-quando">
                             por <span class="hist-quem">${quem}</span> · ${formatarDataHora(h.criado_em)}
@@ -687,6 +748,11 @@ function renderizarChecklist(empresa, cacheBanco) {
         const config = regras[empresa.regime]?.[o.id] || {};
         const info = cacheBanco[o.id] || {};
         const feito = !!info.concluida;
+        const alocada = info.alocado_para != null;
+        const bloqueada = alocada && String(info.alocado_para) !== String(usuarioAtual?.id);
+        const podeLiberar = alocada && !feito && String(info.alocado_por) === String(usuarioAtual?.id);
+        const alocacaoHtml = alocada ? `<span class="alocacao-info"><strong>${ico('user')} ${esc(info.alocado_para_nome || 'Usuário #' + info.alocado_para)}</strong><span>Alocado por ${esc(info.alocado_por_nome || 'Usuário #' + info.alocado_por)}</span>${bloqueada ? '<span>Reservada para outro usuário</span>' : ''}</span>` : '';
+        const alocacaoBtn = podeLiberar ? `<button type="button" class="icone-btn alocacao-btn" title="Desalocar tarefa" aria-label="Desalocar tarefa" onclick="event.preventDefault();event.stopPropagation();desalocarTarefa(${empresa.id}, '${o.id}')">${ico('x')}</button>` : (!alocada && !feito && !info.nao_aplicavel && podeAlocar && cacheBanco[o.id] ? `<button type="button" class="icone-btn alocacao-btn" title="Alocar tarefa" aria-label="Alocar tarefa" onclick="event.preventDefault();event.stopPropagation();abrirAlocacao(${empresa.id}, '${o.id}')">${ico('user-plus')}</button>` : '');
 
         let opcoesHtml = '';
         if (o.opcoes && config.opcoes && config.opcoes.length > 0) {
@@ -720,12 +786,14 @@ function renderizarChecklist(empresa, cacheBanco) {
 
         return `
                     <label class="checklist-item ${feito ? 'feito' : ''}">
-                        <input type="checkbox" class="checkbox-custom" ${feito ? 'checked' : ''}
+                        <input type="checkbox" class="checkbox-custom" ${feito ? 'checked' : ''} ${bloqueada ? 'disabled' : ''}
                             onclick="event.stopPropagation(); aoClicarChecklist(${empresa.id}, '${o.id}', '${nomeObrEsc}', this)">
                         <span class="checklist-nome">${esc(o.nome)}</span>
                         ${opcoesHtml}
                         ${valorHtml}
                         ${auditoriaHtml}
+                        ${alocacaoHtml}
+                        ${alocacaoBtn}
                         ${histBtn}
                     </label>`;
     }).join('');
@@ -961,10 +1029,11 @@ function irPara(v) {
     window.location.href = 'index.html';
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     aplicarMenu();
     carregarRegras();
     atualizarSeletorCompetencia();
+    await carregarPermissaoAlocacao();
     carregarEmpresasDoBanco();
 });
 </script>
