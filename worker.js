@@ -280,10 +280,18 @@ export default {
     if (url.pathname === '/api/empresas' && request.method === 'POST') {
       try {
         const dados = await request.json();
+        if (dados.controleParcelamentos !== undefined && typeof dados.controleParcelamentos !== 'boolean') {
+          return new Response(JSON.stringify({ erro: 'Controle de parcelamentos inválido' }), { status: 400, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+        }
         const novaEmpresa = await sql`
-          INSERT INTO empresas (nome_fantasia, razao_social, cnpj, regime, tipo_tributacao, observacao)
-          VALUES (${dados.nomeFantasia}, ${dados.razaoSocial}, ${dados.cnpj}, ${dados.regime}, ${dados.tipoTributacao}, ${dados.observacao})
-          RETURNING *
+          WITH nova AS (
+            INSERT INTO empresas (nome_fantasia, razao_social, cnpj, regime, tipo_tributacao, observacao, controle_parcelamentos)
+            VALUES (${dados.nomeFantasia}, ${dados.razaoSocial}, ${dados.cnpj}, ${dados.regime}, ${dados.tipoTributacao}, ${dados.observacao}, ${dados.controleParcelamentos ?? false})
+            RETURNING *
+          ), registro AS (
+            INSERT INTO empresas_log (empresa_id, usuario_id, usuario_nome, acao, campo, valor_anterior, valor_novo)
+            SELECT id, ${usuarioLogado.id}, ${usuarioLogado.nome}, 'criou', 'controle_parcelamentos', NULL, controle_parcelamentos::text FROM nova
+          ) SELECT * FROM nova
         `;
         return new Response(JSON.stringify(novaEmpresa[0]), { status: 201, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
       } catch (erro) {
@@ -297,11 +305,33 @@ export default {
         const dados = await request.json();
         const cnpjFinal = (dados.cnpj && dados.cnpj.trim() !== '') ? dados.cnpj.trim() : null;
 
+        if (dados.controleParcelamentos !== undefined && typeof dados.controleParcelamentos !== 'boolean') {
+          return new Response(JSON.stringify({ erro: 'Controle de parcelamentos inválido' }), { status: 400, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+        }
         const empresaAtualizada = await sql`
-          UPDATE empresas
-          SET nome_fantasia = ${dados.nomeFantasia}, razao_social = ${dados.razaoSocial}, cnpj = ${cnpjFinal},
-              regime = ${dados.regime}, tipo_tributacao = ${dados.tipoTributacao}, observacao = ${dados.observacao}, atualizado_em = NOW()
-          WHERE id = ${id} RETURNING *
+          WITH anterior AS MATERIALIZED (
+            SELECT * FROM empresas WHERE id = ${id} FOR UPDATE
+          ), alterada AS (
+            UPDATE empresas e
+            SET nome_fantasia = ${dados.nomeFantasia}, razao_social = ${dados.razaoSocial}, cnpj = ${cnpjFinal},
+                regime = ${dados.regime}, tipo_tributacao = ${dados.tipoTributacao}, observacao = ${dados.observacao},
+                controle_parcelamentos = COALESCE(${dados.controleParcelamentos ?? null}::boolean, anterior.controle_parcelamentos), atualizado_em = NOW()
+            FROM anterior WHERE e.id = anterior.id RETURNING e.*
+          ), registro AS (
+            INSERT INTO empresas_log (empresa_id, usuario_id, usuario_nome, acao, campo, valor_anterior, valor_novo)
+            SELECT n.id, ${usuarioLogado.id}, ${usuarioLogado.nome}, 'alterou', v.campo, v.antes, v.depois
+            FROM alterada n JOIN anterior a ON a.id = n.id
+            CROSS JOIN LATERAL (VALUES
+              ('nome_fantasia', a.nome_fantasia::text, n.nome_fantasia::text),
+              ('razao_social', a.razao_social::text, n.razao_social::text),
+              ('cnpj', a.cnpj::text, n.cnpj::text),
+              ('regime', a.regime::text, n.regime::text),
+              ('tipo_tributacao', a.tipo_tributacao::text, n.tipo_tributacao::text),
+              ('observacao', a.observacao::text, n.observacao::text),
+              ('controle_parcelamentos', a.controle_parcelamentos::text, n.controle_parcelamentos::text)
+            ) AS v(campo, antes, depois)
+            WHERE v.antes IS DISTINCT FROM v.depois
+          ) SELECT * FROM alterada
         `;
 
         if (empresaAtualizada.length === 0) {
