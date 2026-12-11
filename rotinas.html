@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script src="versao.js"></script>
+<script src="parcelamentos.js"></script>
 <script>
   // GUARDA DE ROTA
   (async function verificarLogin() {
@@ -308,6 +309,8 @@ let paginaRotinas = 1;
 const ITENS_POR_PAGINA = 10;
 let termoBuscaRotinas = "";
 let empresaAberta = null;
+let parcelRenderToken = 0;
+let listaRenderToken = 0;
 let usuarioAtual = null, podeAlocar = false, alocacaoPendente = null;
 async function carregarPermissaoAlocacao() {
     try {
@@ -499,7 +502,8 @@ async function carregarEmpresasDoBanco() {
             cnpj: e.cnpj || '',
             regime: e.regime,
             tipoTributacao: e.tipo_tributacao || 'Serviço',
-            observacao: e.observacao || ''
+            observacao: e.observacao || '',
+            controleParcelamentos: !!e.controle_parcelamentos
         }));
         renderizarRotinas();
     } catch (erro) {
@@ -693,8 +697,9 @@ async function abrirChecklist(empresaId) {
     window.scrollTo(0, 0);
 
     atualizarSeletorCompetencia();
+    const comp = competenciaAtual;
     const cacheBanco = await carregarChecklistDaEmpresa(empresaId);
-    renderizarChecklist(empresa, cacheBanco);
+    if (comp === competenciaAtual && empresaAberta?.id === empresaId) renderizarChecklist(empresa, cacheBanco);
 }
 
 function voltarRotinas() {
@@ -706,8 +711,12 @@ function voltarRotinas() {
     renderizarRotinas();
 }
 
-function renderizarChecklist(empresa, cacheBanco) {
-    const obrigacoes = obrigacoesDoRegime(empresa);
+async function renderizarChecklist(empresa, cacheBanco) {
+    const comp = competenciaAtual;
+    const token = ++parcelRenderToken;
+    const parcelas = await Parcelamentos.carregar(empresa, comp);
+    if (token !== parcelRenderToken || empresaAberta?.id !== empresa.id || comp !== competenciaAtual) return;
+    const obrigacoes = obrigacoesDoRegime(empresa).filter(o => o.id !== 'parcelamento');
 
     $('check-titulo').textContent = empresa.nomeFantasia;
     
@@ -719,7 +728,9 @@ function renderizarChecklist(empresa, cacheBanco) {
 
     let feitos = 0;
     obrigacoes.forEach(o => { if (cacheBanco[o.id]?.concluida) feitos++; });
-    const total = obrigacoes.length;
+    const resumoPar = Parcelamentos.resumo(parcelas, empresa);
+    feitos += resumoPar.feitos;
+    const total = obrigacoes.length + resumoPar.total;
     const pct = total > 0 ? Math.round((feitos / total) * 100) : 0;
 
     $('check-header').innerHTML = `
@@ -731,15 +742,15 @@ function renderizarChecklist(empresa, cacheBanco) {
             </div>
         </div>
         <div class="progresso-wrapper">
-            <span class="progresso-texto">${feitos}/${total} itens</span>
+            <span class="progresso-texto">${resumoPar.erro ? "Indisponível" : `${feitos}/${total} itens`}</span>
             <div class="progresso-barra">
                 <div class="progresso-preenchido ${pct === 100 ? 'completo' : ''}" style="width:${pct}%"></div>
             </div>
-            <span class="progresso-texto">${pct}%</span>
+            <span class="progresso-texto">${resumoPar.erro ? "—" : pct + "%"}</span>
         </div>
     `;
 
-    if (obrigacoes.length === 0) {
+    if (obrigacoes.length === 0 && !empresa.controleParcelamentos) {
         $('check-lista').innerHTML = `<div class="vazio"><strong>Nenhuma obrigação definida</strong>Configure as regras.</div>`;
         return;
     }
@@ -797,6 +808,7 @@ function renderizarChecklist(empresa, cacheBanco) {
                         ${histBtn}
                     </label>`;
     }).join('');
+    if (empresa.controleParcelamentos) Parcelamentos.montar($('check-lista'), empresa, comp, parcelas, () => { if (empresaAberta?.id === empresa.id && competenciaAtual === comp) renderizarChecklist(empresa, cacheBanco); });
 }
 
 let desmarcarPendente = null;
@@ -898,6 +910,8 @@ function obterEmpresasRotinas() {
 }
 
 async function renderizarRotinas() {
+    const token = ++listaRenderToken;
+    const comp = competenciaAtual;
     const lista = obterEmpresasRotinas();
     const total = lista.length;
     const totalPaginas = Math.ceil(total / ITENS_POR_PAGINA);
@@ -916,11 +930,13 @@ async function renderizarRotinas() {
     } else {
         const htmlPromessas = itensPagina.map(async (e, i) => {
             const cache = await carregarChecklistDaEmpresa(e.id);
-            const obrigacoes = obrigacoesDoRegime(e);
+            const obrigacoes = obrigacoesDoRegime(e).filter(o => o.id !== 'parcelamento');
+            const resumoPar = Parcelamentos.resumo(await Parcelamentos.carregar(e, comp), e);
 
             let feitos = 0;
             obrigacoes.forEach(o => { if (cache[o.id]?.concluida) feitos++; });
-            const totalObs = obrigacoes.length;
+            feitos += resumoPar.feitos;
+            const totalObs = obrigacoes.length + resumoPar.total;
             const pct = totalObs > 0 ? Math.round((feitos / totalObs) * 100) : 0;
 
             // Criação das Badges na lista
@@ -944,17 +960,18 @@ async function renderizarRotinas() {
                 </td>
                 <td class="c-progresso">
                     <div class="progresso-wrapper">
-                        <span class="progresso-texto">${feitos}/${totalObs}</span>
+                        <span class="progresso-texto">${resumoPar.erro ? "Indisponível" : `${feitos}/${totalObs}`}</span>
                         <div class="progresso-barra">
                             <div class="progresso-preenchido ${pct === 100 ? 'completo' : ''}" style="width:${pct}%"></div>
                         </div>
-                        <span class="progresso-texto">${pct}%</span>
+                        <span class="progresso-texto">${resumoPar.erro ? "—" : pct + "%"}</span>
                     </div>
                 </td>
             </tr>`;
         });
 
         const htmlFinal = await Promise.all(htmlPromessas);
+        if (token !== listaRenderToken || comp !== competenciaAtual) return;
         corpo.innerHTML = htmlFinal.join('');
     }
 

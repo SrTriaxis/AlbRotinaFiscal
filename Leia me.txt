@@ -1,0 +1,308 @@
+Leia me
+- O arquivo worker deve ser salvo no GitHub, pois ele faz deploy sozinho no cloudflare
+
+O esquema de pasta é o seguinte:
+
+Índice de C:\globodynetech\alb\albfiscal\
+[diretório pai]
+Nome	Tamanho	Data da modificação
+.firebase/		11/12/2026, 13:45:04
+public/		11/12/2026, 13:45:08
+.firebaserc	57 B	09/12/2026, 18:14:44
+.gitignore	1.2 kB	09/12/2026, 18:14:44
+firebase.json	197 B	09/12/2026, 18:22:33
+
+
+Índice de C:\globodynetech\alb\albfiscal\.firebase\
+[diretório pai]
+Nome	Tamanho	Data da modificação
+hosting.cHVibGlj.cache	1.5 kB	11/12/2026, 13:45:04
+
+Índice de C:\globodynetech\alb\albfiscal\public\
+[diretório pai]
+Nome	Tamanho	Data da modificação
+404.html	1.8 kB	08/12/2026, 10:20:51
+dashboard - Copia.html	28.9 kB	08/12/2026, 10:20:51
+dashboard.html	31.8 kB	11/12/2026, 13:32:28
+index - Copia.html	33.4 kB	08/12/2026, 10:20:51
+index.html	34.2 kB	11/12/2026, 10:14:43
+login.html	11.0 kB	08/12/2026, 10:20:51
+package.json	209 B	08/12/2026, 10:20:51
+parcelamentos.js	7.5 kB	11/12/2026, 11:05:30
+permissoes.html	5.8 kB	10/12/2026, 19:09:43
+rotinas - Copia.html	44.9 kB	10/12/2026, 19:11:47
+rotinas.html	45.2 kB	11/12/2026, 11:05:28
+style.css	22.4 kB	08/12/2026, 10:20:51
+usuarios.html	16.0 kB	08/12/2026, 10:20:51
+versao.js	659 B	11/12/2026, 13:41:33
+worker.js	35.2 kB	11/12/2026, 11:03:38
+wrangler.toml	116 B	10/12/2026, 17:14:31
+
+
+
+DDL
+
+
+CREATE SCHEMA IF NOT EXISTS public;
+
+-- Sequences
+CREATE SEQUENCE public.empresas_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.empresas_log_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.parcelamentos_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.parcelamentos_log_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.regras_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.rotinas_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.rotinas_log_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;
+
+CREATE SEQUENCE public.usuarios_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;
+
+-- Functions
+CREATE OR REPLACE FUNCTION public.atualizar_timestamp()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    NEW.atualizado_em = NOW();
+    RETURN NEW;
+END;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.gerar_rotinas_mensais(p_competencia text DEFAULT to_char((now() AT TIME ZONE 'America/Sao_Paulo'::text), 'YYYY-MM'::text))
+ RETURNS integer
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_total integer;
+BEGIN
+    IF p_competencia IS NULL
+       OR p_competencia !~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
+    THEN
+        RAISE EXCEPTION 'Competência inválida: %', p_competencia;
+    END IF;
+
+    INSERT INTO public.rotinas (
+        empresa_id,
+        obrigacao_id,
+        nome,
+        competencia,
+        concluida,
+        nao_aplicavel
+    )
+    SELECT
+        e.id,
+        r.obrigacao_id,
+        r.nome,
+        p_competencia,
+        false,
+        false
+    FROM public.empresas e
+    JOIN public.regras r
+        ON r.regime = e.regime
+    WHERE e.ativo = true
+      AND r.ativa = true
+    ON CONFLICT (
+        empresa_id,
+        obrigacao_id,
+        competencia
+    ) DO NOTHING;
+
+    GET DIAGNOSTICS v_total = ROW_COUNT;
+
+    RETURN v_total;
+END;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.registrar_alteracao_status_empresa()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF NEW.ativo IS DISTINCT FROM OLD.ativo THEN
+    NEW.status_alterado_em := NOW();
+  END IF;
+  RETURN NEW;
+END;
+$function$
+;
+
+-- Tables
+CREATE TABLE public.empresas (
+  id integer DEFAULT nextval('empresas_id_seq'::regclass) NOT NULL,
+  nome_fantasia character varying(255) NOT NULL,
+  razao_social character varying(255) NOT NULL,
+  cnpj character varying(18),
+  regime character varying(30) NOT NULL,
+  observacao text,
+  ativo boolean DEFAULT true NOT NULL,
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  atualizado_em timestamp with time zone DEFAULT now() NOT NULL,
+  tipo_tributacao text DEFAULT 'Serviço'::text,
+  status_alterado_em timestamp with time zone,
+  controle_parcelamentos boolean DEFAULT false NOT NULL,
+  CONSTRAINT empresas_cnpj_key UNIQUE (cnpj),
+  CONSTRAINT empresas_pkey PRIMARY KEY (id),
+  CONSTRAINT empresas_regime_check CHECK (regime::text = ANY (ARRAY['Simples Nacional'::character varying, 'Lucro Presumido'::character varying, 'Lucro Real'::character varying]::text[]))
+);
+
+CREATE TABLE public.empresas_log (
+  id bigint DEFAULT nextval('empresas_log_id_seq'::regclass) NOT NULL,
+  empresa_id integer NOT NULL,
+  usuario_id integer,
+  usuario_nome text,
+  acao text NOT NULL,
+  campo text NOT NULL,
+  valor_anterior text,
+  valor_novo text,
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT empresas_log_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.parcelamentos (
+  id bigint DEFAULT nextval('parcelamentos_id_seq'::regclass) NOT NULL,
+  empresa_id integer NOT NULL,
+  modalidade text NOT NULL,
+  competencia text NOT NULL,
+  valor text DEFAULT ''::text NOT NULL,
+  concluido boolean DEFAULT false NOT NULL,
+  nao_se_aplica boolean DEFAULT false NOT NULL,
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  atualizado_em timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT parcelamentos_empresa_id_modalidade_competencia_key UNIQUE (empresa_id, modalidade, competencia),
+  CONSTRAINT parcelamentos_pkey PRIMARY KEY (id),
+  CONSTRAINT parcelamentos_check CHECK (NOT (concluido AND nao_se_aplica)),
+  CONSTRAINT parcelamentos_check1 CHECK (NOT concluido OR btrim(valor) <> ''::text)
+);
+
+CREATE TABLE public.parcelamentos_log (
+  id bigint DEFAULT nextval('parcelamentos_log_id_seq'::regclass) NOT NULL,
+  parcelamento_id bigint,
+  empresa_id integer NOT NULL,
+  modalidade text NOT NULL,
+  competencia text NOT NULL,
+  usuario_id integer,
+  usuario_nome text,
+  acao text NOT NULL,
+  campo text NOT NULL,
+  valor_anterior text,
+  valor_novo text,
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT parcelamentos_log_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.permissoes_usuarios (
+  usuario_id integer NOT NULL,
+  permissao character varying(50) NOT NULL,
+  CONSTRAINT permissoes_usuarios_pkey PRIMARY KEY (usuario_id, permissao)
+);
+
+CREATE TABLE public.regras (
+  id integer DEFAULT nextval('regras_id_seq'::regclass) NOT NULL,
+  regime character varying(30) NOT NULL,
+  obrigacao_id character varying(50) NOT NULL,
+  nome character varying(120) NOT NULL,
+  ativa boolean DEFAULT true NOT NULL,
+  opcoes text[],
+  aliquota numeric(6,3),
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  atualizado_em timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT regras_regime_obrigacao_id_key UNIQUE (regime, obrigacao_id),
+  CONSTRAINT regras_pkey PRIMARY KEY (id),
+  CONSTRAINT regras_regime_check CHECK (regime::text = ANY (ARRAY['Simples Nacional'::character varying, 'Lucro Presumido'::character varying, 'Lucro Real'::character varying]::text[]))
+);
+
+CREATE TABLE public.rotinas (
+  id integer DEFAULT nextval('rotinas_id_seq'::regclass) NOT NULL,
+  empresa_id integer NOT NULL,
+  obrigacao_id character varying(50) NOT NULL,
+  nome character varying(120) NOT NULL,
+  concluida boolean DEFAULT false NOT NULL,
+  concluida_em timestamp with time zone,
+  observacao text,
+  criado_em timestamp with time zone DEFAULT now() NOT NULL,
+  atualizado_em timestamp with time zone DEFAULT now() NOT NULL,
+  atualizado_por integer,
+  competencia character(7) DEFAULT '2026-01'::bpchar NOT NULL,
+  concluida_por_id integer,
+  concluida_por_nome text,
+  valor text,
+  canal_envio character varying(50),
+  nao_aplicavel boolean DEFAULT false NOT NULL,
+  opcoes_selecionadas text[] DEFAULT '{}'::text[],
+  valores_impostos jsonb DEFAULT '{}'::jsonb,
+  alocado_para integer,
+  alocado_por integer,
+  alocado_em timestamp with time zone,
+  CONSTRAINT rotinas_empresa_obrig_comp_key UNIQUE (empresa_id, obrigacao_id, competencia),
+  CONSTRAINT rotinas_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.rotinas_log (
+  id integer DEFAULT nextval('rotinas_log_id_seq'::regclass) NOT NULL,
+  empresa_id integer NOT NULL,
+  obrigacao_id text NOT NULL,
+  competencia text NOT NULL,
+  acao text NOT NULL,
+  usuario_id integer,
+  usuario_nome text,
+  criado_em timestamp with time zone DEFAULT now(),
+  valor text,
+  CONSTRAINT rotinas_log_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.usuarios (
+  id integer DEFAULT nextval('usuarios_id_seq'::regclass) NOT NULL,
+  nome character varying(255) NOT NULL,
+  email character varying(255) NOT NULL,
+  senha_hash character varying(255) NOT NULL,
+  is_master boolean DEFAULT false,
+  criado_em timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT usuarios_email_key UNIQUE (email),
+  CONSTRAINT usuarios_pkey PRIMARY KEY (id)
+);
+
+-- Foreign keys
+ALTER TABLE public.parcelamentos ADD CONSTRAINT parcelamentos_empresa_id_fkey FOREIGN KEY (empresa_id) REFERENCES empresas(id);
+
+ALTER TABLE public.permissoes_usuarios ADD CONSTRAINT permissoes_usuarios_usuario_id_fkey FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE;
+
+ALTER TABLE public.rotinas ADD CONSTRAINT rotinas_atualizado_por_fkey FOREIGN KEY (atualizado_por) REFERENCES usuarios(id);
+
+ALTER TABLE public.rotinas ADD CONSTRAINT rotinas_empresa_id_fkey FOREIGN KEY (empresa_id) REFERENCES empresas(id) ON DELETE CASCADE;
+
+-- Indexes
+CREATE INDEX idx_empresas_log_empresa ON public.empresas_log USING btree (empresa_id);
+
+CREATE INDEX idx_empresas_nome ON public.empresas USING btree (lower((nome_fantasia)::text));
+
+CREATE INDEX idx_empresas_regime ON public.empresas USING btree (regime);
+
+CREATE INDEX idx_parcelamentos_empresa_competencia ON public.parcelamentos USING btree (empresa_id, competencia);
+
+CREATE INDEX idx_parcelamentos_log_empresa ON public.parcelamentos_log USING btree (empresa_id, competencia);
+
+CREATE INDEX idx_regras_regime ON public.regras USING btree (regime) WHERE (ativa = true);
+
+CREATE INDEX idx_rotinas_competencia ON public.rotinas USING btree (competencia);
+
+CREATE INDEX idx_rotinas_empresa ON public.rotinas USING btree (empresa_id);
+
+CREATE INDEX idx_rotinas_log_item ON public.rotinas_log USING btree (empresa_id, obrigacao_id, competencia, criado_em DESC);
+
+CREATE INDEX idx_rotinas_pendentes ON public.rotinas USING btree (empresa_id) WHERE (concluida = false);
+
+-- Triggers
+CREATE TRIGGER trg_empresas_atualizado BEFORE UPDATE ON empresas FOR EACH ROW EXECUTE FUNCTION atualizar_timestamp();
+
+CREATE TRIGGER trg_registrar_status_empresa BEFORE UPDATE OF ativo ON empresas FOR EACH ROW EXECUTE FUNCTION registrar_alteracao_status_empresa();
+
+CREATE TRIGGER trg_regras_atualizado BEFORE UPDATE ON regras FOR EACH ROW EXECUTE FUNCTION atualizar_timestamp();
+
+CREATE TRIGGER trg_rotinas_atualizado BEFORE UPDATE ON rotinas FOR EACH ROW EXECUTE FUNCTION atualizar_timestamp();

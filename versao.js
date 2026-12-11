@@ -1,8 +1,8 @@
 // versao.js — FONTE ÚNICA DA VERDADE
 window.SISTEMA_VERSAO = {
-  versao: " mv 0.50",
+  versao: " mv 1.1",
   //codinome: "milli vanily",
-  data: "09/12/26",
+  data: "11/12/26",
   notas: "Versão inicial MV"
 };
 

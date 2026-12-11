@@ -220,6 +220,20 @@
       </div>
 
       <div class="grupo-form largo">
+        <label>Parcelamentos</label>
+        <div class="grupo-checkbox">
+          <label>
+            <input type="checkbox" id="controle-parcelamentos">
+            <div class="check-box"></div>
+            <div class="check-texto">
+              <strong>Possui controle de parcelamentos</strong>
+              <span>Habilita a empresa no controle de parcelamentos.</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="grupo-form largo">
         <label for="observacao">Observações <small>opcional</small></label>
         <textarea id="observacao" rows="4"></textarea>
       </div>
@@ -353,6 +367,7 @@ async function carregarEmpresasDoBanco() {
            cnpj: e.cnpj || '',
            regime: e.regime,
            tipoTributacao: e.tipo_tributacao || 'Serviço',
+           controleParcelamentos: e.controle_parcelamentos === true,
            observacao: e.observacao || ''
        }));
         
@@ -383,6 +398,7 @@ function abrirFormulario(id = null) {
             $('razao-social').value = empresa.razaoSocial;
             $('cnpj').value = empresa.cnpj;
             $('observacao').value = empresa.observacao;
+            $('controle-parcelamentos').checked = empresa.controleParcelamentos;
             
             // Marca o rádio do Regime
             const radioRegime = document.querySelector(`input[name="regime"][value="${empresa.regime}"]`);
@@ -437,12 +453,14 @@ async function salvarEmpresa(event) {
         cnpj: $('cnpj').value,
         regime: document.querySelector('input[name="regime"]:checked')?.value || '',
         tipoTributacao: tipoTributacaoFinal,
+        controleParcelamentos: $('controle-parcelamentos').checked,
         observacao: $('observacao').value,
     };
 
     try {
-        const resposta = await fetch(`${API_URL}/api/empresas`, {
-            method: 'POST',
+        const resposta = await fetch(`${API_URL}/api/empresas${idEditando ? '/' + idEditando : ''}`, {
+            method: idEditando ? 'PUT' : 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(dados)
         });
@@ -460,7 +478,7 @@ async function salvarEmpresa(event) {
             return;
         }
         
-        toast("Empresa cadastrada com sucesso.");
+        toast(idEditando ? "Empresa atualizada com sucesso." : "Empresa cadastrada com sucesso.");
         voltarParaLista();
     } catch (erro) {
         toast("Erro crítico ao salvar. Verifique a conexão.", true);

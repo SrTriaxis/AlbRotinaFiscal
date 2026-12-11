@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script src="versao.js"></script>
+<script src="parcelamentos.js"></script>
 <script>
   // GUARDA DE ROTA
   (async function verificarLogin() {
@@ -364,6 +365,36 @@ function carregarRegras() {
     try { return JSON.parse(localStorage.getItem('regras')) || {}; } catch (e) { return {}; }
 }
 
+function obrigacoesDoRegime(empresa, regras) {
+    const config = regras[empresa.regime];
+    if (!config) return [];
+    
+    const temServicoEmpresa = empresa.tipoTributacao === 'Serviço' || empresa.tipoTributacao === 'Ambos';
+    const temComercioEmpresa = empresa.tipoTributacao === 'Comércio' || empresa.tipoTributacao === 'Ambos';
+
+    return OBRIGACOES.filter(o => {
+        const regraObrigacao = config[o.id];
+        if (regraObrigacao === undefined) return false;
+
+        // Se a regra não tiver tipos (versão antiga), assume que serve pra ambos
+        const tipos = regraObrigacao.tipos || { servico: true, comercio: true };
+        
+        // A regra permite serviço E a empresa tem serviço?
+        const okServico = tipos.servico && temServicoEmpresa;
+        // A regra permite comércio E a empresa tem comércio?
+        const okComercio = tipos.comercio && temComercioEmpresa;
+
+        // Se a regra exige serviço, mas a empresa não tem, oculta.
+        // Se a regra exige comércio, mas a empresa não tem, oculta.
+        // Se pelo menos um dos tipos que a regra permite bater com a empresa, mostra.
+        if (!tipos.servico && !tipos.comercio) return true; // Segurança
+        if (tipos.servico && !tipos.comercio && !temServicoEmpresa) return false;
+        if (!tipos.servico && tipos.comercio && !temComercioEmpresa) return false;
+
+        return okServico || okComercio || (tipos.servico && tipos.comercio);
+    });
+}
+
 // =====================================================
 // COMPETÊNCIA MENSAL
 // =====================================================
@@ -399,7 +430,6 @@ function atualizarSeletorCompetencia() {
   const label = $('competencia-label');
   if (label) label.textContent = rotuloCompetencia(competenciaAtual);
   const prox = $('btn-mes-prox');
-  if (prox) prox.disabled = competenciaAtual
 
   if (prox) prox.disabled = competenciaAtual >= competenciaAtualBR();
 }
@@ -407,7 +437,18 @@ function atualizarSeletorCompetencia() {
 // =====================================================
 // LÓGICA DO DASHBOARD
 // =====================================================
+let dashboardToken = 0;
 async function carregarDashboard() {
+    const token = ++dashboardToken;
+    const comp = competenciaAtual;
+    function limparIndicadores() {
+        for (const id of ["dash-conclusao", "dash-feitas", "dash-pendentes"]) $(id).textContent = "—";
+        $("dash-barra-geral").style.width = "0%";
+        $("dash-conclusao-sub").textContent = "Dados indisponíveis";
+        $("dash-regimes").textContent = "";
+    }
+    limparIndicadores();
+    $("dash-conclusao-sub").textContent = "Carregando dados...";
     const regras = carregarRegras();
 
     // Atualiza o seletor e o texto da competência
@@ -421,19 +462,34 @@ async function carregarDashboard() {
         const respEmpresas = await fetch(`${API_URL}/api/empresas`, { credentials: 'include' });
         if (!respEmpresas.ok) throw new Error('Falha ao buscar empresas');
         const dadosEmpresas = await respEmpresas.json();
+        if (token !== dashboardToken) return;
 
         if (dadosEmpresas.length === 0) {
             $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--ink-2);">Nenhuma empresa cadastrada.</td></tr>`;
+            for (const id of ["dash-feitas", "dash-pendentes"]) $(id).textContent = "0";
+            $("dash-conclusao").textContent = "0%";
+            $("dash-conclusao-sub").textContent = "0 de 0 obrigações concluídas";
             return;
         }
 
         // 2. Busca as rotinas de cada empresa (em paralelo), já filtrando pela competência
-        const promessasRotinas = dadosEmpresas.map(e =>
-            fetch(`${API_URL}/api/rotinas/${e.id}?competencia=${competenciaAtual}`, { credentials: 'include' })
-                .then(r => r.ok ? r.json() : [])
-                .catch(() => [])
-        );
-        const resultadosRotinas = await Promise.all(promessasRotinas);
+        const resultados = [];
+        // Limita a concorrência para não sobrecarregar a API.
+        for (let i = 0; i < dadosEmpresas.length; i += 12) {
+            if (token !== dashboardToken) return;
+            const lote = await Promise.all(dadosEmpresas.slice(i, i + 12).map(async e => {
+                const empresa = {...e, tipoTributacao: e.tipo_tributacao || 'Serviço', controleParcelamentos: !!e.controle_parcelamentos};
+                const [rotinas, parcelas] = await Promise.all([
+                    fetch(`${API_URL}/api/rotinas/${e.id}?competencia=${encodeURIComponent(comp)}`, {credentials:'include'}).then(r => {if (!r.ok) throw Error('Falha ao consultar rotinas'); return r.json();}),
+                    Parcelamentos.carregar(empresa, comp)
+                ]);
+                const resumo = Parcelamentos.resumo(parcelas, empresa);
+                if (!Array.isArray(rotinas) || resumo.erro) throw Error('Dados incompletos da empresa ' + e.id);
+                return {empresa, rotinas, resumo};
+            }));
+            resultados.push(...lote);
+        }
+        if (token !== dashboardToken) return;
 
         // 3. Processa os dados
         let totalObrigacoesGeral = 0;
@@ -444,19 +500,11 @@ async function carregarDashboard() {
             statsRegime[r] = { total: 0, feitas: 0 };
         }
 
-        const empresasProcessadas = dadosEmpresas.map((empresa, index) => {
-            const rotinasEmpresa = resultadosRotinas[index];
-            const configRegime = regras[empresa.regime] || {};
-            const obrigacoesValidas = OBRIGACOES.filter(o => configRegime[o.id] !== undefined);
-
-            const totalEmpresa = obrigacoesValidas.length;
-
-            let feitasEmpresa = 0;
-            rotinasEmpresa.forEach(r => {
-                if (r.concluida && configRegime[r.obrigacao_id] !== undefined) {
-                    feitasEmpresa++;
-                }
-            });
+        const empresasProcessadas = resultados.map(({empresa, rotinas, resumo}) => {
+            const obrigacoesValidas = obrigacoesDoRegime(empresa, regras).filter(o => o.id !== 'parcelamento');
+            const cache = Object.fromEntries(rotinas.map(r => [r.obrigacao_id, r]));
+            const totalEmpresa = obrigacoesValidas.length + resumo.total;
+            const feitasEmpresa = obrigacoesValidas.filter(o => cache[o.id]?.concluida).length + resumo.feitos;
 
             const pctEmpresa = totalEmpresa > 0 ? Math.round((feitasEmpresa / totalEmpresa) * 100) : 0;
 
@@ -519,6 +567,8 @@ async function carregarDashboard() {
         `).join('');
 
     } catch (erro) {
+        if (token !== dashboardToken) return;
+        limparIndicadores();
         console.error(erro);
         toast("Erro ao carregar os dados do dashboard.", true);
         $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--perigo);">Erro ao carregar dados. Verifique a conexão.</td></tr>`;
