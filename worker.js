@@ -370,22 +370,24 @@ export default {
     // PARCELAMENTOS — controle mensal independente das rotinas antigas
     if (['/api/parcelamentos', '/api/parcelamentos/historico'].includes(url.pathname)) {
       try {
-        const modalidades = ['pmcg','estado','sn_convenc','sn_pert','relp_sn','rfb_demais','rfb_inss','pgfn_sn','pgfn_demais','pgfn_inss','pgfn_pf'];
+        let modalidades = ['pmcg','estado','sn_convenc','sn_pert','relp_sn','rfb_demais','rfb_inss','pgfn_sn','pgfn_demais','pgfn_inss','pgfn_pf'];
         const dados = request.method === 'PUT' ? await request.json() : Object.fromEntries(url.searchParams);
         const empresaId = Number(dados.empresaId);
         const comp = dados.competencia;
         if (!Number.isSafeInteger(empresaId) || empresaId <= 0 || !competenciaValida(comp) || comp > competenciaAtualBR()) return responder({erro:'Empresa ou competência inválida'},400);
-        const empresas = await sql`SELECT id, controle_parcelamentos FROM empresas WHERE id = ${empresaId}`;
+        const empresas = await sql`SELECT id, controle_parcelamentos, tipo_tributacao FROM empresas WHERE id = ${empresaId}`;
         if (!empresas.length) return responder({erro:'Empresa não encontrada'},404);
         if (url.pathname.endsWith('/historico') && request.method === 'GET') {
           if (!modalidades.includes(dados.modalidade)) return responder({erro:'Modalidade inválida'},400);
           return responder(await sql`SELECT * FROM parcelamentos_log WHERE empresa_id=${empresaId} AND competencia=${comp} AND modalidade=${dados.modalidade} ORDER BY id DESC`);
         }
+        const tipo = empresas[0].tipo_tributacao || 'Serviço';
+        modalidades = modalidades.filter(m => !(m === 'pmcg' && tipo === 'Comércio') && !(m === 'estado' && tipo === 'Serviço'));
         if (!empresas[0].controle_parcelamentos) return responder({erro:'Controle desabilitado'},409);
         if (url.pathname === '/api/parcelamentos' && request.method === 'GET') {
           return responder(await sql`
             SELECT m.modalidade, COALESCE(p.valor,'') AS valor,
-              COALESCE(p.nao_se_aplica,false) AS nao_se_aplica,
+              COALESCE(p.competencia=${comp} AND p.nao_se_aplica,false) AS nao_se_aplica,
               COALESCE(p.competencia=${comp} AND p.concluido,false) AS concluido,
               CASE WHEN p.competencia=${comp} THEN p.atualizado_em::text END AS versao
             FROM unnest(${modalidades}::text[]) WITH ORDINALITY AS m(modalidade,ord)
@@ -412,7 +414,7 @@ export default {
             INSERT INTO parcelamentos_log (parcelamento_id,empresa_id,modalidade,competencia,usuario_id,usuario_nome,acao,campo,valor_anterior,valor_novo)
             SELECT s.id,s.empresa_id,s.modalidade,s.competencia,${usuarioLogado.id},${usuarioLogado.nome},CASE WHEN a.competencia=${comp} THEN 'alterou' ELSE 'criou' END,v.campo,v.antes,v.depois
             FROM salva s LEFT JOIN anterior a ON true
-            CROSS JOIN LATERAL (VALUES ('valor',a.valor,s.valor),('concluido',CASE WHEN a.competencia=${comp} THEN a.concluido::text ELSE 'false' END,s.concluido::text),('nao_se_aplica',a.nao_se_aplica::text,s.nao_se_aplica::text)) v(campo,antes,depois)
+            CROSS JOIN LATERAL (VALUES ('valor',a.valor,s.valor),('concluido',CASE WHEN a.competencia=${comp} THEN a.concluido::text ELSE 'false' END,s.concluido::text),('nao_se_aplica',CASE WHEN a.competencia=${comp} THEN a.nao_se_aplica::text ELSE 'false' END,s.nao_se_aplica::text)) v(campo,antes,depois)
             WHERE a.competencia IS DISTINCT FROM ${comp} OR v.antes IS DISTINCT FROM v.depois
           ) SELECT salva.*, atualizado_em::text AS versao FROM salva`;
         if (!linhas.length) return responder({erro:'Registro alterado. Recarregue antes de salvar.'},409);
