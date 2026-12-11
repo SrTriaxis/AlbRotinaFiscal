@@ -367,6 +367,62 @@ export default {
     // ==========================================
     // ALOCAÇÃO DE ROTINAS
     const responder = (dados, status = 200) => new Response(JSON.stringify(dados), {status, headers: {'Content-Type':'application/json', ...corsHeaders}});
+    // PARCELAMENTOS — controle mensal independente das rotinas antigas
+    if (['/api/parcelamentos', '/api/parcelamentos/historico'].includes(url.pathname)) {
+      try {
+        const modalidades = ['pmcg','estado','sn_convenc','sn_pert','relp_sn','rfb_demais','rfb_inss','pgfn_sn','pgfn_demais','pgfn_inss','pgfn_pf'];
+        const dados = request.method === 'PUT' ? await request.json() : Object.fromEntries(url.searchParams);
+        const empresaId = Number(dados.empresaId);
+        const comp = dados.competencia;
+        if (!Number.isSafeInteger(empresaId) || empresaId <= 0 || !competenciaValida(comp) || comp > competenciaAtualBR()) return responder({erro:'Empresa ou competência inválida'},400);
+        const empresas = await sql`SELECT id, controle_parcelamentos FROM empresas WHERE id = ${empresaId}`;
+        if (!empresas.length) return responder({erro:'Empresa não encontrada'},404);
+        if (url.pathname.endsWith('/historico') && request.method === 'GET') {
+          if (!modalidades.includes(dados.modalidade)) return responder({erro:'Modalidade inválida'},400);
+          return responder(await sql`SELECT * FROM parcelamentos_log WHERE empresa_id=${empresaId} AND competencia=${comp} AND modalidade=${dados.modalidade} ORDER BY id DESC`);
+        }
+        if (!empresas[0].controle_parcelamentos) return responder({erro:'Controle desabilitado'},409);
+        if (url.pathname === '/api/parcelamentos' && request.method === 'GET') {
+          return responder(await sql`
+            SELECT m.modalidade, COALESCE(p.valor,'') AS valor,
+              COALESCE(p.nao_se_aplica,false) AS nao_se_aplica,
+              COALESCE(p.competencia=${comp} AND p.concluido,false) AS concluido,
+              CASE WHEN p.competencia=${comp} THEN p.atualizado_em::text END AS versao
+            FROM unnest(${modalidades}::text[]) WITH ORDINALITY AS m(modalidade,ord)
+            LEFT JOIN LATERAL (SELECT * FROM parcelamentos WHERE empresa_id=${empresaId} AND modalidade=m.modalidade AND competencia<=${comp} ORDER BY competencia DESC LIMIT 1) p ON true
+            ORDER BY m.ord`);
+        }
+        if (url.pathname !== '/api/parcelamentos' || request.method !== 'PUT') return responder({erro:'Método inválido'},405);
+        const permissoes = await sql`SELECT 1 FROM permissoes_usuarios WHERE usuario_id=${usuarioLogado.id} AND permissao='marcar_rotinas'`;
+        if (!usuarioLogado.is_master && !permissoes.length) return responder({erro:'Sem permissão para marcar rotinas'},403);
+        const {modalidade, valor, concluido, nao_se_aplica, versao} = dados;
+        if (!modalidades.includes(modalidade) || typeof valor !== 'string' || valor.length>10000 || typeof concluido !== 'boolean' || typeof nao_se_aplica !== 'boolean' || !(versao===null || typeof versao==='string') || (concluido && (nao_se_aplica || !valor.trim()))) return responder({erro:'Dados inválidos'},400);
+        const linhas = await sql`
+          WITH anterior AS MATERIALIZED (
+            SELECT * FROM parcelamentos WHERE empresa_id=${empresaId} AND modalidade=${modalidade} AND competencia<=${comp} ORDER BY competencia DESC LIMIT 1
+          ), salva AS (
+            INSERT INTO parcelamentos (empresa_id,modalidade,competencia,valor,concluido,nao_se_aplica)
+            SELECT ${empresaId},${modalidade},${comp},${valor},${concluido},${nao_se_aplica}
+            WHERE EXISTS (SELECT 1 FROM empresas WHERE id=${empresaId} AND controle_parcelamentos)
+              AND (${versao}::text IS NOT DISTINCT FROM (SELECT atualizado_em::text FROM anterior WHERE competencia=${comp}))
+            ON CONFLICT (empresa_id,modalidade,competencia) DO UPDATE SET valor=EXCLUDED.valor, concluido=EXCLUDED.concluido, nao_se_aplica=EXCLUDED.nao_se_aplica, atualizado_em=clock_timestamp()
+            WHERE parcelamentos.atualizado_em::text=${versao}::text
+            RETURNING *
+          ), logs AS (
+            INSERT INTO parcelamentos_log (parcelamento_id,empresa_id,modalidade,competencia,usuario_id,usuario_nome,acao,campo,valor_anterior,valor_novo)
+            SELECT s.id,s.empresa_id,s.modalidade,s.competencia,${usuarioLogado.id},${usuarioLogado.nome},CASE WHEN a.competencia=${comp} THEN 'alterou' ELSE 'criou' END,v.campo,v.antes,v.depois
+            FROM salva s LEFT JOIN anterior a ON true
+            CROSS JOIN LATERAL (VALUES ('valor',a.valor,s.valor),('concluido',CASE WHEN a.competencia=${comp} THEN a.concluido::text ELSE 'false' END,s.concluido::text),('nao_se_aplica',a.nao_se_aplica::text,s.nao_se_aplica::text)) v(campo,antes,depois)
+            WHERE a.competencia IS DISTINCT FROM ${comp} OR v.antes IS DISTINCT FROM v.depois
+          ) SELECT salva.*, atualizado_em::text AS versao FROM salva`;
+        if (!linhas.length) return responder({erro:'Registro alterado. Recarregue antes de salvar.'},409);
+        return responder(linhas[0]);
+      } catch (erro) {
+        console.error('Parcelamentos:',erro);
+        return responder({erro:'Erro ao processar parcelamentos'},500);
+      }
+    }
+
     if (['/api/rotinas/alocacao', '/api/rotinas/alocadores', '/api/rotinas/permissao-alocacao'].includes(url.pathname)) {
       try {
         const permissoes = await sql`SELECT permissao FROM permissoes_usuarios WHERE usuario_id = ${usuarioLogado.id} AND permissao = 'alocar_tarefas'`;
