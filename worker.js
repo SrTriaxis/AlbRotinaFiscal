@@ -363,6 +363,49 @@ export default {
     }
 
     // ==========================================
+    // ROTAS DE REGRAS FISCAIS
+    // ==========================================
+    if (url.pathname === '/api/regras' && request.method === 'GET') {
+      try {
+        const regras = await sql`
+          SELECT
+            id,
+            regime,
+            obrigacao_id,
+            nome,
+            ativa,
+            opcoes,
+            aliquota,
+            aplica_comercio,
+            aplica_servico
+          FROM public.regras
+          ORDER BY regime, id
+        `;
+
+        return new Response(JSON.stringify(regras), {
+          headers: {
+            'Content-Type': 'application/json',
+            ...corsHeaders
+          }
+        });
+
+      } catch (erro) {
+        console.error('Erro ao consultar regras:', erro);
+
+        return new Response(
+          JSON.stringify({ erro: 'Erro ao consultar regras fiscais' }),
+          {
+            status: 500,
+            headers: {
+              'Content-Type': 'application/json',
+              ...corsHeaders
+            }
+          }
+        );
+      }
+    }
+
+    // ==========================================
     // ROTAS DE ROTINAS E LOG
     // ==========================================
     // ALOCAÇÃO DE ROTINAS
