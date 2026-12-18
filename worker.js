@@ -106,7 +106,7 @@ async function lerToken(request, env, sql) {
     if (!await crypto.subtle.verify('HMAC', await chaveSessao(env), Uint8Array.from(atob(assinatura), c => c.charCodeAt(0)), new TextEncoder().encode(payload))) return null;
     const dados = JSON.parse(atob(payload));
     if (!Number.isInteger(dados.id) || !(dados.exp > Date.now())) return null;
-    const usuarios = await sql`SELECT id, nome, is_master FROM usuarios WHERE id = ${dados.id}`;
+    const usuarios = await sql`SELECT id, nome, email, is_master FROM usuarios WHERE id = ${dados.id}`;
     return usuarios[0] || null;
   } catch { return null; }
 }
