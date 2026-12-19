@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script src="versao.js"></script>
+<script src="regras-api.js"></script>
 
 <script>
   // =====================================================
@@ -92,6 +93,21 @@
       <button class="nav-item" data-view="permissoes" data-so-master title="Permissões" onclick="irPara('permissoes')"><svg class="i"><use href="#i-shield"/></svg><span class="rotulo">Permissões</span></button>
   </nav>
   <div class="nav-base">
+
+    <button class="nav-item btn-sair"
+            onclick="sairSistema()"
+            title="Sair"
+            aria-label="Sair">
+
+        <svg class="i" viewBox="0 0 24 24">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <path d="M16 17l5-5-5-5"/>
+            <path d="M21 12H9"/>
+        </svg>
+
+        <span class="rotulo">Sair</span>
+    </button>
+
     <button class="nav-item" id="btn-tema" onclick="alternarTema()" aria-label="Alternar entre tema claro e escuro" title="Alternar tema">
       <svg class="i lua"><use href="#i-moon"/></svg><svg class="i sol"><use href="#i-sun"/></svg><span class="rotulo">Alternar tema</span>
     </button>
@@ -276,7 +292,7 @@
       <div id="regra-lista"></div>
       
       <div class="rodape">
-        <span>As regras ficam salvas neste navegador.</span>
+        <span>Regras salvas no banco, compartilhadas por todos os usuários. Parcelamentos são definidos no cadastro da empresa.</span>
         <button class="btn btn-primary" id="regra-salvar" onclick="salvarRegras()">Salvar regras</button>
       </div>
     </div>
@@ -658,6 +674,7 @@ function irPara(v) {
         else b.removeAttribute('aria-current');
     });
     if (v === 'empresas') setTimeout(carregarEmpresasDoBanco, 0);
+    if (v === 'regras' && !regrasCarregadas && !carregandoRegras) carregarRegras();
     history.replaceState(null, '', '#' + v);
     window.scrollTo(0, 0);
     if (ehCelular()) definirMenu('recolhido');
@@ -669,7 +686,6 @@ function irPara(v) {
 const OBRIGACOES = [
     { id: 'das',           nome: 'Guia DAS' },
     { id: 'impostoRetido', nome: 'Imposto retido', opcoes: ['IRRF', 'CSRF', 'ISS RET'] },
-    { id: 'parcelamento',  nome: 'Parcelamento' },
     { id: 'efdReinf',      nome: 'EFD Reinf' },
     { id: 'destda',        nome: 'DeSTDA' },
     { id: 'efdIcms',       nome: 'EFD ICMS' },
@@ -684,11 +700,29 @@ let regras = {};
 let regimeRegra = "";
 let rascunho = {};
 
-function carregarRegras() {
-    try { regras = JSON.parse(localStorage.getItem('regras')) || {}; } catch (e) { regras = {}; }
+let regrasCarregadas = false, carregandoRegras = false, salvandoRegras = false;
+async function carregarRegras() {
+    carregandoRegras = true;
+    regrasCarregadas = false;
+    $('regra-regime').disabled = true;
+    $('regra-salvar').disabled = true;
+    $('regra-lista').innerHTML = '<div class="vazio">Carregando regras do banco...</div>';
+    try {
+        regras = await RegrasFiscais.carregar();
+        regrasCarregadas = true;
+        selecionarRegime();
+    } catch (e) {
+        console.error(e);
+        $('regra-lista').innerHTML = '<div class="vazio"><strong>Não foi possível carregar as regras.</strong><button class="btn btn-secondary" onclick="carregarRegras()">Tentar novamente</button></div>';
+        toast('Não foi possível carregar as regras. Nenhuma alteração foi feita.', true);
+    } finally {
+        carregandoRegras = false;
+        $('regra-regime').disabled = !regrasCarregadas;
+    }
 }
 
 function selecionarRegime() {
+    if (!regrasCarregadas || salvandoRegras) return;
     regimeRegra = $('regra-regime').value;
     rascunho = JSON.parse(JSON.stringify(regras[regimeRegra] || {}));
     renderizarRegras();
@@ -696,8 +730,8 @@ function selecionarRegime() {
 
 function alternarObrigacao(id, ativa) {
     if (ativa) {
-        // Quando ativa, já inicia com Serviço e Comércio marcados por padrão
-        rascunho[id] = { opcoes: [], tipos: { servico: true, comercio: true } };
+        // Exige configuração explícita para não presumir aplicação fiscal.
+        rascunho[id] = { opcoes: [], tipos: { servico: false, comercio: false } };
     } else {
         delete rascunho[id];
     }
@@ -722,7 +756,7 @@ function atualizarResumo() {
 }
 
 function renderizarRegras() {
-    $('regra-salvar').disabled = !regimeRegra;
+    $('regra-salvar').disabled = !regimeRegra || !regrasCarregadas || salvandoRegras;
     if (!regimeRegra) {
         $('regra-resumo').textContent = '';
         $('regra-lista').innerHTML = `<div class="vazio"><strong>Escolha um regime</strong>Selecione o regime tributário para definir as obrigações dele.</div>`;
@@ -737,8 +771,7 @@ function renderizarRegras() {
         let checkTipos = '';
 
         if (ativa) {
-            // Se não existir tipos (regra antiga), assume os dois
-            if (!r.tipos) r.tipos = { servico: true, comercio: true };
+            if (!r.tipos) r.tipos = { servico: false, comercio: false };
 
             if (o.opcoes) {
                 corpo = `<div class="regra-corpo"><span class="dica">Marque uma ou mais:</span>` +
@@ -748,7 +781,7 @@ function renderizarRegras() {
             // Checkboxes de Serviço/Comércio por linha (sem label em volta, usando div)
             checkTipos = `
                 <div class="regra-tipos" onclick="event.stopPropagation();">
-                    <span class="dica" style="margin-right:4px;">Aplica-se a:</span>
+                    <span class="dica" style="margin-right:4px;">${!r.tipos.servico && !r.tipos.comercio ? 'Defina a atividade (pendente):' : 'Aplica-se a:'}</span>
                     <label class="chip" style="cursor: pointer;">
                         <input type="checkbox" ${r.tipos.servico ? 'checked' : ''} onchange="alternarTipoObrigacao('${o.id}', 'servico', this.checked)">
                         Serviço
@@ -778,8 +811,8 @@ function renderizarRegras() {
     atualizarResumo();
 }
 
-function salvarRegras() {
-    if (!regimeRegra) return;
+async function salvarRegras() {
+    if (!regimeRegra || !regrasCarregadas || salvandoRegras) return;
     
     for (const o of OBRIGACOES) {
         const r = rascunho[o.id];
@@ -790,9 +823,25 @@ function salvarRegras() {
         }
     }
 
-    regras[regimeRegra] = JSON.parse(JSON.stringify(rascunho));
-    try { localStorage.setItem('regras', JSON.stringify(regras)); } catch (e) {}
-    toast(`Regras de ${regimeRegra} salvas.`);
+    const regime = regimeRegra;
+    const dados = JSON.parse(JSON.stringify(rascunho));
+    salvandoRegras = true;
+    $('regra-salvar').disabled = true;
+    $('regra-regime').disabled = true;
+    $('regra-lista').inert = true;
+    try {
+        regras = await RegrasFiscais.salvar(regime, dados);
+        rascunho = JSON.parse(JSON.stringify(regras[regime] || {}));
+        toast(`Regras de ${regime} salvas no banco.`);
+    } catch (e) {
+        console.error(e);
+        toast(e.message || 'Não foi possível salvar as regras.', true);
+    } finally {
+        salvandoRegras = false;
+        $('regra-regime').disabled = false;
+        $('regra-lista').inert = false;
+        renderizarRegras();
+    }
 }
 
 // =====================================================
@@ -804,7 +853,6 @@ document.addEventListener('DOMContentLoaded', () => {
         elCnpj.addEventListener('input', e => { e.target.value = mascararCNPJ(e.target.value); });
     }
     aplicarMenu();
-    carregarRegras();
     renderizarRegras();
     
     const hash = window.location.hash.replace('#', '');

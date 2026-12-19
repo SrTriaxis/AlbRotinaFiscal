@@ -233,7 +233,7 @@ h1 { font-family: var(--titulo); font-weight: 700; font-size: 2.25rem; line-heig
   </nav>
 
   <div class="nav-base">
-    <button class="nav-item" id="btn-sair" onclick="fazerLogout()" title="Sair" style="color: var(--perigo);">
+    <button class="nav-item" id="btn-sair" onclick="sairSistema()" title="Sair" style="color: var(--perigo);">
       <svg class="i" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
       <span class="rotulo">Sair</span>
     </button>
@@ -323,6 +323,7 @@ h1 { font-family: var(--titulo); font-weight: 700; font-size: 2.25rem; line-heig
 
 <div id="toasts" role="status" aria-live="polite"></div>
 
+<script src="regras-api.js"></script>
 <script>
 const API_URL = 'https://albrotinafiscal.contato-782.workers.dev';
 
@@ -361,38 +362,11 @@ async function fazerLogout() {
     window.location.href = 'login.html';
 }
 
-function carregarRegras() {
-    try { return JSON.parse(localStorage.getItem('regras')) || {}; } catch (e) { return {}; }
+async function carregarRegras() {
+    return RegrasFiscais.carregar();
 }
-
-function obrigacoesDoRegime(empresa, regras) {
-    const config = regras[empresa.regime];
-    if (!config) return [];
-    
-    const temServicoEmpresa = empresa.tipoTributacao === 'Serviço' || empresa.tipoTributacao === 'Ambos';
-    const temComercioEmpresa = empresa.tipoTributacao === 'Comércio' || empresa.tipoTributacao === 'Ambos';
-
-    return OBRIGACOES.filter(o => {
-        const regraObrigacao = config[o.id];
-        if (regraObrigacao === undefined) return false;
-
-        // Se a regra não tiver tipos (versão antiga), assume que serve pra ambos
-        const tipos = regraObrigacao.tipos || { servico: true, comercio: true };
-        
-        // A regra permite serviço E a empresa tem serviço?
-        const okServico = tipos.servico && temServicoEmpresa;
-        // A regra permite comércio E a empresa tem comércio?
-        const okComercio = tipos.comercio && temComercioEmpresa;
-
-        // Se a regra exige serviço, mas a empresa não tem, oculta.
-        // Se a regra exige comércio, mas a empresa não tem, oculta.
-        // Se pelo menos um dos tipos que a regra permite bater com a empresa, mostra.
-        if (!tipos.servico && !tipos.comercio) return true; // Segurança
-        if (tipos.servico && !tipos.comercio && !temServicoEmpresa) return false;
-        if (!tipos.servico && tipos.comercio && !temComercioEmpresa) return false;
-
-        return okServico || okComercio || (tipos.servico && tipos.comercio);
-    });
+function obrigacoesDoRegime(empresa, regras, cache) {
+    return RegrasFiscais.obrigacoes(empresa, regras, OBRIGACOES, cache, competenciaAtual !== competenciaAtualBR());
 }
 
 // =====================================================
@@ -449,7 +423,7 @@ async function carregarDashboard() {
     }
     limparIndicadores();
     $("dash-conclusao-sub").textContent = "Carregando dados...";
-    const regras = carregarRegras();
+
 
     // Atualiza o seletor e o texto da competência
     atualizarSeletorCompetencia();
@@ -458,6 +432,8 @@ async function carregarDashboard() {
     $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--ink-2);">Carregando dados...</td></tr>`;
 
     try {
+        const regras = await carregarRegras();
+        if (token !== dashboardToken) return;
         // 1. Busca todas as empresas
         const respEmpresas = await fetch(`${API_URL}/api/empresas`, { credentials: 'include' });
         if (!respEmpresas.ok) throw new Error('Falha ao buscar empresas');
@@ -501,8 +477,8 @@ async function carregarDashboard() {
         }
 
         const empresasProcessadas = resultados.map(({empresa, rotinas, resumo}) => {
-            const obrigacoesValidas = obrigacoesDoRegime(empresa, regras).filter(o => o.id !== 'parcelamento');
             const cache = Object.fromEntries(rotinas.map(r => [r.obrigacao_id, r]));
+            const obrigacoesValidas = obrigacoesDoRegime(empresa, regras, cache);
             const totalEmpresa = obrigacoesValidas.length + resumo.total;
             const feitasEmpresa = obrigacoesValidas.filter(o => cache[o.id]?.concluida).length + resumo.feitos;
 
@@ -516,7 +492,7 @@ async function carregarDashboard() {
                 statsRegime[empresa.regime].feitas += feitasEmpresa;
             }
 
-            return { ...empresa, total: totalEmpresa, feitas: feitasEmpresa, pct: pctEmpresa };
+            return { ...empresa, total: totalEmpresa, feitas: feitasEmpresa, pct: pctEmpresa, regrasPendentes: RegrasFiscais.pendentes(empresa, regras) };
         });
 
         // 4. Atualiza os Cards
@@ -524,7 +500,7 @@ async function carregarDashboard() {
 
         $('dash-conclusao').textContent = `${pctGeral}%`;
         $('dash-barra-geral').style.width = `${pctGeral}%`;
-        $('dash-conclusao-sub').textContent = `${totalFeitasGeral} de ${totalObrigacoesGeral} obrigações concluídas`;
+        $('dash-conclusao-sub').textContent = `${totalFeitasGeral} de ${totalObrigacoesGeral} obrigações concluídas${empresasProcessadas.some(e => e.regrasPendentes) ? " · Parcial: regras aguardando configuração" : ""}`;
 
         $('dash-feitas').textContent = totalFeitasGeral;
         $('dash-pendentes').textContent = totalObrigacoesGeral - totalFeitasGeral;
@@ -560,7 +536,7 @@ async function carregarDashboard() {
                         <div class="barra-progresso">
                             <div class="barra-preenchida" style="width: ${e.pct}%"></div>
                         </div>
-                        <span>${e.feitas}/${e.total} (${e.pct}%)</span>
+                        <span>${e.feitas}/${e.total} (${e.pct}%)${e.regrasPendentes ? " · parcial" : ""}</span>
                     </div>
                 </td>
             </tr>

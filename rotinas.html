@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script src="versao.js"></script>
 <script src="parcelamentos.js"></script>
+<script src="regras-api.js"></script>
 <script>
   // GUARDA DE ROTA
   (async function verificarLogin() {
@@ -139,6 +140,65 @@
   .alocacao-btn { flex:none; }
   .checklist-item:has(input:disabled) { cursor:default; }
   #dlg-alocacao { width:min(420px, calc(100% - 32px)); }
+
+  /* Minhas alocações e tarefas reservadas */
+  #painel-minhas-alocacoes {
+    margin-bottom: 20px;
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  }
+  #painel-minhas-alocacoes .checklist-header {
+    background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+    box-shadow: inset 4px 0 var(--accent);
+  }
+  .minhas-alocacoes-titulo {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--titulo); font-size: 1.12rem;
+    color: var(--accent); font-weight: 700;
+  }
+  .minhas-alocacoes-titulo .i { width: 22px; height: 22px; }
+  .checklist-item.alocacao-minha {
+    background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+    box-shadow: inset 4px 0 var(--accent);
+  }
+  .checklist-item.alocacao-minha:hover {
+    background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  }
+  .checklist-item.alocacao-reservada,
+  .checklist-item.alocacao-reservada:hover {
+    background: color-mix(in srgb, var(--c-presumido) 5%, var(--surface));
+    box-shadow: inset 4px 0 var(--c-presumido);
+    cursor: default;
+  }
+  .alocacao-reservada .checklist-nome { color: var(--ink-2); }
+  .alocacao-reservada .checkbox-custom:disabled {
+    opacity: .5; cursor: not-allowed;
+  }
+  .alocacao-reservada .alocacao-info strong { color: var(--c-presumido); }
+  .alocacao-info strong { display: inline-flex; align-items: center; gap: 5px; }
+  .alocacao-info strong .i { width: 16px; height: 16px; }
+  .filtro-alocacao {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px 16px;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: var(--surface); color: var(--ink-2);
+  }
+  .filtro-alocacao label {
+    display: inline-flex; align-items: center; gap: 9px;
+    color: var(--ink); font-size: .88rem; font-weight: 500; cursor: pointer;
+  }
+  .filtro-alocacao .checkbox-custom {
+    width: 18px !important; height: 18px !important;
+    padding: 0;
+  }
+  .filtro-alocacao-contagem { font-size: .8rem; color: var(--ink-2); }
+  .rotina-filtro-vazio {
+    color: var(--ink-2); text-align: center; font-size: .9rem; padding: 26px 16px;
+  }
+  @media (max-width: 760px) {
+    .filtro-alocacao { padding: 12px 16px; }
+    #painel-minhas-alocacoes .checklist-header { gap: 12px; }
+    #painel-minhas-alocacoes .progresso-wrapper { min-width: 0; width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -162,6 +222,7 @@
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
 </svg>
 
 <aside class="sidebar" id="sidebar" aria-label="Menu principal">
@@ -178,6 +239,19 @@
     <button class="nav-item" data-view="permissoes" data-so-master title="Permissões" onclick="irPara('permissoes')"><svg class="i"><use href="#i-shield"/></svg><span class="rotulo">Permissões</span></button>
   </nav>
   <div class="nav-base">
+    <button class="nav-item btn-sair"
+            onclick="sairSistema()"
+            title="Sair"
+            aria-label="Sair">
+
+       <svg class="i" viewBox="0 0 24 24">
+           <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+           <path d="M16 17l5-5-5-5"/>
+           <path d="M21 12H9"/>
+       </svg>
+
+        <span class="rotulo">Sair</span>
+    </button>
     <button class="nav-item" id="btn-tema" onclick="alternarTema()" aria-label="Alternar tema" title="Alternar tema">
       <svg class="i lua"><use href="#i-moon"/></svg><svg class="i sol"><use href="#i-sun"/></svg><span class="rotulo">Alternar tema</span>
     </button>
@@ -237,9 +311,29 @@
         <button type="button" class="icone-btn" id="btn-mes-prox-check" onclick="mudarMes(1)" aria-label="Próximo mês"><svg class="i"><use href="#i-next"/></svg></button>
       </div>
     </div>
+    <section class="painel escondido" id="painel-minhas-alocacoes" aria-labelledby="minhas-alocacoes-titulo">
+      <div class="checklist-header">
+        <h2 id="minhas-alocacoes-titulo" class="minhas-alocacoes-titulo">
+          <svg class="i" aria-hidden="true"><use href="#i-tasks"/></svg>
+          Alocadas para você
+        </h2>
+        <div class="progresso-wrapper" id="check-progresso-minhas"></div>
+      </div>
+      <div class="checklist" id="check-lista-minhas"></div>
+    </section>
     <div class="painel">
       <div class="checklist-header" id="check-header"></div>
+      <div class="filtro-alocacao escondido" id="check-filtro-alocacao">
+        <label for="check-ocultar-reservadas">
+          <input type="checkbox" class="checkbox-custom" id="check-ocultar-reservadas" onchange="aplicarFiltroAlocacao()" aria-controls="check-lista">
+          Ocultar tarefas alocadas a outros usuários
+        </label>
+        <span class="filtro-alocacao-contagem" id="check-filtro-contagem" aria-live="polite"></span>
+      </div>
       <div class="checklist" id="check-lista"></div>
+      <div class="rotina-filtro-vazio escondido" id="check-filtro-vazio">
+        Todas as demais tarefas estão reservadas. Desmarque o filtro para visualizá-las.
+      </div>
     </div>
   </section>
 
@@ -310,14 +404,42 @@ const ITENS_POR_PAGINA = 10;
 let termoBuscaRotinas = "";
 let empresaAberta = null;
 let parcelRenderToken = 0;
+let checklistLoadToken = 0;
 let listaRenderToken = 0;
 let usuarioAtual = null, podeAlocar = false, alocacaoPendente = null;
+// Preferência de exibição apenas nesta sessão da página; não altera o banco.
+let ocultarReservadas = false;
+
+function limparExibicaoAlocacoes() {
+    $('painel-minhas-alocacoes').classList.add('escondido');
+    $('check-lista-minhas').textContent = '';
+    $('check-progresso-minhas').textContent = '';
+    $('check-filtro-alocacao').classList.add('escondido');
+    $('check-filtro-vazio').classList.add('escondido');
+}
+
+function tarefaMinha(info) {
+    return info?.alocado_para != null && usuarioAtual?.id != null
+        && String(info.alocado_para) === String(usuarioAtual.id);
+}
+
+function aplicarFiltroAlocacao() {
+    ocultarReservadas = $('check-ocultar-reservadas').checked;
+    const lista = $('check-lista');
+    const reservadas = [...lista.querySelectorAll('.alocacao-reservada')];
+    reservadas.forEach(item => item.classList.toggle('escondido', ocultarReservadas));
+    $('check-filtro-contagem').textContent = ocultarReservadas
+        ? plural(reservadas.length, 'tarefa oculta', 'tarefas ocultas')
+        : plural(reservadas.length, 'tarefa reservada', 'tarefas reservadas');
+    $('check-filtro-alocacao').classList.toggle('escondido', reservadas.length === 0);
+    const temOutras = !!lista.querySelector('.checklist-item:not(.alocacao-reservada)') || !!empresaAberta?.controleParcelamentos;
+    $('check-filtro-vazio').classList.toggle('escondido', !ocultarReservadas || !reservadas.length || temOutras);
+}
+
 async function carregarPermissaoAlocacao() {
-    try {
-        const [me, perm] = await Promise.all(['/api/auth/me','/api/rotinas/permissao-alocacao'].map(path => fetch(API_URL + path, {credentials:'include'})));
-        if (me.ok) usuarioAtual = await me.json();
-        if (perm.ok) podeAlocar = !!(await perm.json()).podeAlocar;
-    } catch (e) { console.error(e); }
+    const [me, perm] = await Promise.all(['/api/auth/me','/api/rotinas/permissao-alocacao'].map(path => RegrasFiscais.requisitar(path)));
+    usuarioAtual = me;
+    podeAlocar = perm.podeAlocar === true;
 }
 async function abrirAlocacao(empresaId, obrigacaoId) {
     const comp = competenciaAtual;
@@ -408,39 +530,12 @@ const OBRIGACOES = [
     { id: 'aliquotaIss',   nome: 'Alíquota ISS' },
 ];
 
-function carregarRegras() {
-    try { regras = JSON.parse(localStorage.getItem('regras')) || {}; } catch (e) { regras = {}; }
+async function carregarRegras() {
+    regras = await RegrasFiscais.carregar();
 }
 
-// Filtra as obrigações com base no regime e na atividade da empresa
-function obrigacoesDoRegime(empresa) {
-    const config = regras[empresa.regime];
-    if (!config) return [];
-    
-    const temServicoEmpresa = empresa.tipoTributacao === 'Serviço' || empresa.tipoTributacao === 'Ambos';
-    const temComercioEmpresa = empresa.tipoTributacao === 'Comércio' || empresa.tipoTributacao === 'Ambos';
-
-    return OBRIGACOES.filter(o => {
-        const regraObrigacao = config[o.id];
-        if (regraObrigacao === undefined) return false;
-
-        // Se a regra não tiver tipos (versão antiga), assume que serve pra ambos
-        const tipos = regraObrigacao.tipos || { servico: true, comercio: true };
-        
-        // A regra permite serviço E a empresa tem serviço?
-        const okServico = tipos.servico && temServicoEmpresa;
-        // A regra permite comércio E a empresa tem comércio?
-        const okComercio = tipos.comercio && temComercioEmpresa;
-
-        // Se a regra exige serviço, mas a empresa não tem, oculta.
-        // Se a regra exige comércio, mas a empresa não tem, oculta.
-        // Se pelo menos um dos tipos que a regra permite bater com a empresa, mostra.
-        if (!tipos.servico && !tipos.comercio) return true; // Segurança
-        if (tipos.servico && !tipos.comercio && !temServicoEmpresa) return false;
-        if (!tipos.servico && tipos.comercio && !temComercioEmpresa) return false;
-
-        return okServico || okComercio || (tipos.servico && tipos.comercio);
-    });
+function obrigacoesDoRegime(empresa, cache = {}) {
+    return RegrasFiscais.obrigacoes(empresa, regras, OBRIGACOES, cache, competenciaAtual !== competenciaAtualBR());
 }
 
 function competenciaAtualBR() {
@@ -503,6 +598,7 @@ async function carregarEmpresasDoBanco() {
             regime: e.regime,
             tipoTributacao: e.tipo_tributacao || 'Serviço',
             observacao: e.observacao || '',
+            ativo: e.ativo !== false,
             controleParcelamentos: !!e.controle_parcelamentos
         }));
         renderizarRotinas();
@@ -512,18 +608,20 @@ async function carregarEmpresasDoBanco() {
     }
 }
 
-async function carregarChecklistDaEmpresa(empresaId) {
+async function carregarChecklistDaEmpresa(empresaId, preparar = false) {
     try {
-        const resposta = await fetch(
-            `${API_URL}/api/rotinas/${empresaId}?competencia=${competenciaAtual}`,
-            { credentials: 'include' }
+        const rotinas = await RegrasFiscais.requisitar(
+            `/api/rotinas/${empresaId}?competencia=${competenciaAtual}`,
+            { method: preparar ? 'POST' : 'GET' }
         );
-        if (!resposta.ok) throw new Error('Falha na conexão');
-        const rotinas = await resposta.json();
+        if (!Array.isArray(rotinas)) throw Error('Resposta inválida das rotinas.');
         const cache = {};
         rotinas.forEach(r => {
             cache[r.obrigacao_id] = {
                 concluida: !!r.concluida,
+                observacao: r.observacao,
+                opcoes_selecionadas: r.opcoes_selecionadas,
+                valores_impostos: r.valores_impostos,
                 nao_aplicavel: !!r.nao_aplicavel,
                 alocado_para: r.alocado_para,
                 alocado_por: r.alocado_por,
@@ -539,7 +637,7 @@ async function carregarChecklistDaEmpresa(empresaId) {
         return cache;
     } catch (erro) {
         console.error(erro);
-        return {};
+        return null;
     }
 }
 
@@ -698,11 +796,29 @@ async function abrirChecklist(empresaId) {
 
     atualizarSeletorCompetencia();
     const comp = competenciaAtual;
-    const cacheBanco = await carregarChecklistDaEmpresa(empresaId);
-    if (comp === competenciaAtual && empresaAberta?.id === empresaId) renderizarChecklist(empresa, cacheBanco);
+    const token = ++checklistLoadToken;
+    ++parcelRenderToken;
+    $('check-titulo').textContent = empresa.nomeFantasia;
+    limparExibicaoAlocacoes();
+    $('check-header').textContent = 'Carregando rotinas...';
+    $('check-lista').textContent = '';
+    $('check-sub').textContent = '';
+    try {
+        const [regrasAtuais, cacheBanco] = await Promise.all([
+            RegrasFiscais.carregar(),
+            carregarChecklistDaEmpresa(empresaId, comp === competenciaAtualBR())
+        ]);
+        if (token !== checklistLoadToken || comp !== competenciaAtual || empresaAberta?.id !== empresaId) return;
+        regras = regrasAtuais;
+        await renderizarChecklist(empresa, cacheBanco);
+    } catch (erro) {
+        console.error(erro);
+        if (token === checklistLoadToken && comp === competenciaAtual && empresaAberta?.id === empresaId) renderizarChecklist(empresa, null);
+    }
 }
 
 function voltarRotinas() {
+    ++checklistLoadToken;
     empresaAberta = null;
     $('tela-rotinas-check').classList.add('escondido');
     $('tela-rotinas-lista').classList.remove('escondido');
@@ -714,9 +830,17 @@ function voltarRotinas() {
 async function renderizarChecklist(empresa, cacheBanco) {
     const comp = competenciaAtual;
     const token = ++parcelRenderToken;
+    if (!cacheBanco) {
+        limparExibicaoAlocacoes();
+        $('check-header').textContent = 'Rotinas indisponíveis';
+        $('check-lista').innerHTML = `<div class="vazio"><strong>Falha ao consultar rotinas.</strong><button class="btn btn-secondary" onclick="abrirChecklist(${empresa.id})">Tentar novamente</button></div>`;
+        return;
+    }
     const parcelas = await Parcelamentos.carregar(empresa, comp);
     if (token !== parcelRenderToken || empresaAberta?.id !== empresa.id || comp !== competenciaAtual) return;
-    const obrigacoes = obrigacoesDoRegime(empresa).filter(o => o.id !== 'parcelamento');
+    const obrigacoes = obrigacoesDoRegime(empresa, cacheBanco);
+    const pendencia = RegrasFiscais.pendentes(empresa, regras);
+    const aviso = pendencia ? '<div class="vazio"><strong>Regras aguardando configuração</strong>Defina Serviço/Comércio em Regras. O progresso considera somente obrigações configuradas ou já registradas.</div>' : '';
 
     $('check-titulo').textContent = empresa.nomeFantasia;
     
@@ -742,7 +866,7 @@ async function renderizarChecklist(empresa, cacheBanco) {
             </div>
         </div>
         <div class="progresso-wrapper">
-            <span class="progresso-texto">${resumoPar.erro ? "Indisponível" : `${feitos}/${total} itens`}</span>
+            <span class="progresso-texto">${resumoPar.erro ? "Indisponível" : `${feitos}/${total} itens${pendencia ? " · parcial" : ""}`}</span>
             <div class="progresso-barra">
                 <div class="progresso-preenchido ${pct === 100 ? 'completo' : ''}" style="width:${pct}%"></div>
             </div>
@@ -750,19 +874,30 @@ async function renderizarChecklist(empresa, cacheBanco) {
         </div>
     `;
 
+    limparExibicaoAlocacoes();
     if (obrigacoes.length === 0 && !empresa.controleParcelamentos) {
-        $('check-lista').innerHTML = `<div class="vazio"><strong>Nenhuma obrigação definida</strong>Configure as regras.</div>`;
+        $('check-lista').innerHTML = `${aviso || '<div class="vazio"><strong>Nenhuma obrigação definida</strong>Configure as regras.</div>'}`;
         return;
     }
 
-    $('check-lista').innerHTML = obrigacoes.map(o => {
+    const minhas = obrigacoes.filter(o => tarefaMinha(cacheBanco[o.id]));
+    const demais = obrigacoes.filter(o => !tarefaMinha(cacheBanco[o.id]));
+
+    // Renderiza cada rotina uma única vez, mantendo seus controles e histórico.
+    const renderizarItem = o => {
         const config = regras[empresa.regime]?.[o.id] || {};
         const info = cacheBanco[o.id] || {};
         const feito = !!info.concluida;
         const alocada = info.alocado_para != null;
-        const bloqueada = alocada && String(info.alocado_para) !== String(usuarioAtual?.id);
+        const minha = tarefaMinha(info);
+        const bloqueada = alocada && !minha;
         const podeLiberar = alocada && !feito && String(info.alocado_por) === String(usuarioAtual?.id);
-        const alocacaoHtml = alocada ? `<span class="alocacao-info"><strong>${ico('user')} ${esc(info.alocado_para_nome || 'Usuário #' + info.alocado_para)}</strong><span>Alocado por ${esc(info.alocado_por_nome || 'Usuário #' + info.alocado_por)}</span>${bloqueada ? '<span>Reservada para outro usuário</span>' : ''}</span>` : '';
+        const nomeResponsavel = esc(info.alocado_para_nome || 'Usuário #' + info.alocado_para);
+        const alocacaoHtml = alocada ? `<span class="alocacao-info">
+            <strong>${ico(bloqueada ? 'lock' : 'user')} ${minha ? 'Alocada para você' : nomeResponsavel}</strong>
+            <span>Alocado por ${esc(info.alocado_por_nome || 'Usuário #' + info.alocado_por)}</span>
+            ${bloqueada ? '<span>Reservada · somente leitura</span>' : ''}
+        </span>` : '';
         const alocacaoBtn = podeLiberar ? `<button type="button" class="icone-btn alocacao-btn" title="Desalocar tarefa" aria-label="Desalocar tarefa" onclick="event.preventDefault();event.stopPropagation();desalocarTarefa(${empresa.id}, '${o.id}')">${ico('x')}</button>` : (!alocada && !feito && !info.nao_aplicavel && podeAlocar && cacheBanco[o.id] ? `<button type="button" class="icone-btn alocacao-btn" title="Alocar tarefa" aria-label="Alocar tarefa" onclick="event.preventDefault();event.stopPropagation();abrirAlocacao(${empresa.id}, '${o.id}')">${ico('user-plus')}</button>` : '');
 
         let opcoesHtml = '';
@@ -796,8 +931,8 @@ async function renderizarChecklist(empresa, cacheBanco) {
             </button>`;
 
         return `
-                    <label class="checklist-item ${feito ? 'feito' : ''}">
-                        <input type="checkbox" class="checkbox-custom" ${feito ? 'checked' : ''} ${bloqueada ? 'disabled' : ''}
+                    <label class="checklist-item ${feito ? 'feito' : ''} ${minha ? 'alocacao-minha' : bloqueada ? 'alocacao-reservada' : ''}">
+                        <input type="checkbox" class="checkbox-custom" ${feito ? 'checked' : ''} ${bloqueada || (competenciaAtual === competenciaAtualBR() && !cacheBanco[o.id]) ? 'disabled' : ''}
                             onclick="event.stopPropagation(); aoClicarChecklist(${empresa.id}, '${o.id}', '${nomeObrEsc}', this)">
                         <span class="checklist-nome">${esc(o.nome)}</span>
                         ${opcoesHtml}
@@ -807,8 +942,28 @@ async function renderizarChecklist(empresa, cacheBanco) {
                         ${alocacaoBtn}
                         ${histBtn}
                     </label>`;
-    }).join('');
+    };
+
+    if (minhas.length) {
+        const minhasFeitas = minhas.filter(o => cacheBanco[o.id]?.concluida).length;
+        const minhasPct = Math.round(minhasFeitas / minhas.length * 100);
+        $('check-progresso-minhas').innerHTML = `
+            <span class="progresso-texto">${minhasFeitas}/${minhas.length} concluídas</span>
+            <div class="progresso-barra" aria-hidden="true">
+                <div class="progresso-preenchido ${minhasPct === 100 ? 'completo' : ''}" style="width:${minhasPct}%"></div>
+            </div>
+            <span class="progresso-texto">${minhasPct}%</span>`;
+        $('check-lista-minhas').innerHTML = minhas.map(renderizarItem).join('');
+        $('painel-minhas-alocacoes').classList.remove('escondido');
+    }
+
+    $('check-lista').innerHTML = aviso + demais.map(renderizarItem).join('');
+    if (!demais.length && !empresa.controleParcelamentos && !aviso) {
+        $('check-lista').innerHTML = '<div class="rotina-filtro-vazio">Todas as rotinas desta empresa estão alocadas para você.</div>';
+    }
     if (empresa.controleParcelamentos) Parcelamentos.montar($('check-lista'), empresa, comp, parcelas, () => { if (empresaAberta?.id === empresa.id && competenciaAtual === comp) renderizarChecklist(empresa, cacheBanco); });
+    $('check-ocultar-reservadas').checked = ocultarReservadas;
+    aplicarFiltroAlocacao();
 }
 
 let desmarcarPendente = null;
@@ -880,7 +1035,7 @@ async function toggleChecklist(empresaId, obrigacaoId, feito, el) {
     let valor = null;
     if (obrigacaoId === 'aliquotaIss') {
         const cache = await carregarChecklistDaEmpresa(empresaId);
-        valor = cache['aliquotaIss']?.valor || null;
+        valor = cache?.['aliquotaIss']?.valor || null;
     }
 
     const sucesso = await toggleChecklistNoBanco(empresaId, obrigacaoId, feito, valor);
@@ -930,11 +1085,12 @@ async function renderizarRotinas() {
     } else {
         const htmlPromessas = itensPagina.map(async (e, i) => {
             const cache = await carregarChecklistDaEmpresa(e.id);
-            const obrigacoes = obrigacoesDoRegime(e).filter(o => o.id !== 'parcelamento');
+            const obrigacoes = obrigacoesDoRegime(e, cache || {});
+            const pendencia = RegrasFiscais.pendentes(e, regras);
             const resumoPar = Parcelamentos.resumo(await Parcelamentos.carregar(e, comp), e);
 
             let feitos = 0;
-            obrigacoes.forEach(o => { if (cache[o.id]?.concluida) feitos++; });
+            obrigacoes.forEach(o => { if (cache?.[o.id]?.concluida) feitos++; });
             feitos += resumoPar.feitos;
             const totalObs = obrigacoes.length + resumoPar.total;
             const pct = totalObs > 0 ? Math.round((feitos / totalObs) * 100) : 0;
@@ -960,11 +1116,11 @@ async function renderizarRotinas() {
                 </td>
                 <td class="c-progresso">
                     <div class="progresso-wrapper">
-                        <span class="progresso-texto">${resumoPar.erro ? "Indisponível" : `${feitos}/${totalObs}`}</span>
+                        <span class="progresso-texto">${!cache || resumoPar.erro ? "Indisponível" : `${feitos}/${totalObs}${pendencia ? " · parcial" : ""}`}</span>
                         <div class="progresso-barra">
-                            <div class="progresso-preenchido ${pct === 100 ? 'completo' : ''}" style="width:${pct}%"></div>
+                            <div class="progresso-preenchido ${pct === 100 ? 'completo' : ''}" style="width:${!cache || resumoPar.erro ? 0 : pct}%"></div>
                         </div>
-                        <span class="progresso-texto">${resumoPar.erro ? "—" : pct + "%"}</span>
+                        <span class="progresso-texto">${!cache || resumoPar.erro ? "—" : pct + "%"}</span>
                     </div>
                 </td>
             </tr>`;
@@ -1048,10 +1204,16 @@ function irPara(v) {
 
 document.addEventListener('DOMContentLoaded', async () => {
     aplicarMenu();
-    carregarRegras();
     atualizarSeletorCompetencia();
-    await carregarPermissaoAlocacao();
-    carregarEmpresasDoBanco();
+    $('corpo-rotinas').innerHTML = '<tr><td colspan="4" class="vazio">Carregando regras e empresas...</td></tr>';
+    try {
+        await Promise.all([carregarRegras(), carregarPermissaoAlocacao()]);
+        await carregarEmpresasDoBanco();
+    } catch (e) {
+        console.error(e);
+        $('corpo-rotinas').innerHTML = '<tr><td colspan="4" class="vazio"><strong>Não foi possível carregar as regras.</strong><button class="btn btn-secondary" onclick="location.reload()">Tentar novamente</button></td></tr>';
+        toast('Não foi possível carregar as regras. Recarregue a página.', true);
+    }
 });
 </script>
 
