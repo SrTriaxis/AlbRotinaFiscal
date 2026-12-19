@@ -47,6 +47,48 @@ function resolverCompetencia(request) {
   return competenciaAtualBR();
 }
 
+// Gera somente rotinas confirmadas para empresas ativas e para a competência atual.
+// A restrição UNIQUE existente evita duplicação e preserva todos os registros antigos.
+async function gerarRotinas(sql, competencia, empresaId = null) {
+  if (competencia !== competenciaAtualBR()) return 0;
+  const resultado = await sql`
+    WITH inseridas AS (
+      INSERT INTO rotinas (empresa_id, obrigacao_id, nome, competencia)
+      SELECT e.id, r.obrigacao_id, r.nome, ${competencia}
+      FROM empresas e
+      JOIN regras r ON r.regime = e.regime
+      WHERE e.ativo IS TRUE AND r.ativa IS TRUE
+        AND r.obrigacao_id <> 'parcelamento'
+        AND (${empresaId}::integer IS NULL OR e.id = ${empresaId}::integer)
+        AND (
+          (r.aplica_servico IS TRUE AND COALESCE(e.tipo_tributacao, 'Serviço') IN ('Serviço','Ambos'))
+          OR (r.aplica_comercio IS TRUE AND e.tipo_tributacao IN ('Comércio','Ambos'))
+        )
+      ON CONFLICT (empresa_id, obrigacao_id, competencia) DO NOTHING
+      RETURNING id
+    ) SELECT count(*)::integer AS total FROM inseridas
+  `;
+  return resultado[0].total;
+}
+
+const CATALOGO_REGRAS = {
+  das: ['Guia DAS', []],
+  impostoRetido: ['Imposto retido', ['IRRF','CSRF','ISS RET']],
+  efdReinf: ['EFD Reinf', []],
+  destda: ['DeSTDA', []],
+  efdIcms: ['EFD ICMS', []],
+  icmsEqSt: ['ICMS EQ/ST comércio', ['EQ','ST']],
+  revisaoIcms: ['Revisão ICMS', []],
+  xmlIcmsTrans: ['XML ICMS trans', []],
+  xmlPrefeitura: ['XML prefeitura', ['Prestados','Tomados','SIEG']],
+  aliquotaIss: ['Alíquota ISS', []]
+};
+const REGIMES_REGRAS = ['Simples Nacional','Lucro Presumido','Lucro Real'];
+async function listarRegras(sql) {
+  return sql`SELECT id, regime, obrigacao_id, nome, ativa, opcoes, aliquota,
+    aplica_comercio, aplica_servico FROM regras ORDER BY regime, id`;
+}
+
 // ==========================================
 // FUNÇÕES DE SEGURANÇA (HASH E TOKEN)
 // ==========================================
@@ -120,16 +162,8 @@ export default {
   async scheduled(event, env, ctx) {
     const sql = neon(env.DATABASE_URL);
 
-    const resultado = await sql`
-      SELECT public.gerar_rotinas_mensais()
-      AS total_gerado
-    `;
-
-    console.log(
-      'Renovação mensal:',
-      resultado[0].total_gerado,
-      'registros gerados.'
-    );
+    const total = await gerarRotinas(sql, competenciaAtualBR());
+    console.log('Renovação mensal:', total, 'registros gerados.');
   },
 
   async fetch(request, env, ctx) {
@@ -363,53 +397,61 @@ export default {
     }
 
     // ==========================================
-    // ROTAS DE REGRAS FISCAIS
-    // ==========================================
-    if (url.pathname === '/api/regras' && request.method === 'GET') {
-      try {
-        const regras = await sql`
-          SELECT
-            id,
-            regime,
-            obrigacao_id,
-            nome,
-            ativa,
-            opcoes,
-            aliquota,
-            aplica_comercio,
-            aplica_servico
-          FROM public.regras
-          ORDER BY regime, id
-        `;
-
-        return new Response(JSON.stringify(regras), {
-          headers: {
-            'Content-Type': 'application/json',
-            ...corsHeaders
-          }
-        });
-
-      } catch (erro) {
-        console.error('Erro ao consultar regras:', erro);
-
-        return new Response(
-          JSON.stringify({ erro: 'Erro ao consultar regras fiscais' }),
-          {
-            status: 500,
-            headers: {
-              'Content-Type': 'application/json',
-              ...corsHeaders
-            }
-          }
-        );
-      }
-    }
-
-    // ==========================================
     // ROTAS DE ROTINAS E LOG
     // ==========================================
     // ALOCAÇÃO DE ROTINAS
     const responder = (dados, status = 200) => new Response(JSON.stringify(dados), {status, headers: {'Content-Type':'application/json', ...corsHeaders}});
+    // REGRAS — leitura compartilhada, edição restrita à permissão existente.
+    if (url.pathname === '/api/regras') {
+      try {
+        if (request.method === 'GET') return responder(await listarRegras(sql));
+        if (request.method !== 'PUT') return responder({erro:'Método inválido'},405);
+        if (!usuarioLogado.is_master) {
+          const permissoes = await sql`SELECT 1 FROM permissoes_usuarios
+            WHERE usuario_id = ${usuarioLogado.id} AND permissao = 'editar_regras'`;
+          if (!permissoes.length) return responder({erro:'Sem permissão para editar regras'},403);
+        }
+        let dados;
+        try { dados = await request.json(); } catch { return responder({erro:'JSON inválido'},400); }
+        const { regime, regras } = dados || {};
+        if (!REGIMES_REGRAS.includes(regime) || !regras || typeof regras !== 'object' || Array.isArray(regras))
+          return responder({erro:'Regime ou regras inválidos'},400);
+        const linhas = [];
+        for (const [id, regra] of Object.entries(regras)) {
+          if (!Object.hasOwn(CATALOGO_REGRAS,id) || !regra) return responder({erro:'Obrigação inválida'},400);
+          const [nome, opcoesValidas] = CATALOGO_REGRAS[id];
+          const { tipos, opcoes } = regra;
+          if (!tipos || typeof tipos.servico !== 'boolean' || typeof tipos.comercio !== 'boolean' ||
+              !(tipos.servico || tipos.comercio) || !Array.isArray(opcoes) ||
+              opcoes.some(o => !opcoesValidas.includes(o)) || (opcoesValidas.length && !opcoes.length))
+            return responder({erro:'Configure Serviço/Comércio e as opções de ' + nome},400);
+          linhas.push({obrigacao_id:id, nome, opcoes:[...new Set(opcoes)],
+            aplica_servico:tipos.servico, aplica_comercio:tipos.comercio});
+        }
+        // Uma instrução atômica: desativa somente obrigações omitidas, e insere/atualiza as ativas.
+        // Preserva alíquotas, regras dos outros regimes e o cadastro legado de parcelamento.
+        await sql`
+          WITH entrada AS (
+            SELECT * FROM jsonb_to_recordset(${JSON.stringify(linhas)}::jsonb)
+            AS x(obrigacao_id text, nome text, opcoes text[], aplica_servico boolean, aplica_comercio boolean)
+          ), desativadas AS (
+            UPDATE regras r SET ativa = false, atualizado_em = now()
+            WHERE r.regime = ${regime} AND r.ativa AND r.obrigacao_id = ANY(${Object.keys(CATALOGO_REGRAS)}::text[])
+              AND NOT EXISTS (SELECT 1 FROM entrada i WHERE i.obrigacao_id = r.obrigacao_id)
+          )
+          INSERT INTO regras (regime, obrigacao_id, nome, ativa, opcoes, aplica_servico, aplica_comercio)
+          SELECT ${regime}, obrigacao_id, nome, true, opcoes, aplica_servico, aplica_comercio FROM entrada
+          ON CONFLICT (regime, obrigacao_id) DO UPDATE SET nome=EXCLUDED.nome, ativa=true,
+            opcoes=EXCLUDED.opcoes, aplica_servico=EXCLUDED.aplica_servico,
+            aplica_comercio=EXCLUDED.aplica_comercio, atualizado_em=now()
+        `;
+        return responder(await listarRegras(sql));
+      } catch (erro) {
+        console.error('Regras:', erro);
+        return responder({erro:'Erro ao processar regras'},500);
+      }
+    }
+
     // PARCELAMENTOS — controle mensal independente das rotinas antigas
     if (['/api/parcelamentos', '/api/parcelamentos/historico'].includes(url.pathname)) {
       try {
@@ -655,10 +697,14 @@ export default {
       }
     }
 
-    if (url.pathname.startsWith('/api/rotinas/') && request.method === 'GET') {
+    // GET consulta; POST prepara as pendências da empresa antes de abrir o checklist.
+    if (/^\/api\/rotinas\/\d+$/.test(url.pathname) && ['GET','POST'].includes(request.method)) {
       try {
-        const empresaId = url.pathname.split('/')[3];
+        const empresaId = Number(url.pathname.split('/')[3]);
         const comp = resolverCompetencia(request);
+        if (!Number.isSafeInteger(empresaId) || empresaId <= 0 || comp > competenciaAtualBR())
+          return responder({erro:'Empresa ou competência inválida'},400);
+        if (request.method === 'POST') await gerarRotinas(sql, comp, empresaId);
 
         const rotinas = await sql`
           SELECT r.*, destino.nome AS alocado_para_nome, autor.nome AS alocado_por_nome
