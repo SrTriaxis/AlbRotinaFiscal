@@ -488,6 +488,7 @@ async function salvarAlocacao(dados, metodo) {
         const resultado = await r.json();
         if (!r.ok) throw new Error(resultado.erro || 'Falha na alocação.');
         toast(metodo === 'POST' ? 'Tarefa alocada!' : 'Tarefa liberada!');
+        window.atualizarResumoNotificacoes?.();
         return true;
     } catch(e) { toast(e.message,true); return false; }
     finally { if (empresaAberta?.id === dados.empresaId && competenciaAtual === dados.competencia) await abrirChecklist(dados.empresaId); }
@@ -678,6 +679,7 @@ async function toggleChecklistNoBanco(empresaId, obrigacaoId, concluida, valor =
             body: JSON.stringify({ empresaId, obrigacaoId, concluida, competencia: competenciaAtual, valor })
         });
         if (!resposta.ok) { const dados = await resposta.json().catch(()=>({})); throw new Error(dados.erro || 'Erro ao atualizar'); }
+        window.atualizarResumoNotificacoes?.();
         return true;
     } catch (erro) {
         console.error(erro);
@@ -846,6 +848,12 @@ async function abrirChecklist(empresaId) {
 }
 
 function voltarRotinas() {
+    // Ao voltar da rotina aberta por uma notificação, restaura o endereço da lista.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('empresa_id')) {
+        ['empresa_id','competencia','obrigacao_id'].forEach(chave => url.searchParams.delete(chave));
+        history.replaceState(history.state, '', url);
+    }
     ++checklistLoadToken;
     empresaAberta = null;
     $('tela-rotinas-check').classList.add('escondido');
@@ -959,7 +967,7 @@ async function renderizarChecklist(empresa, cacheBanco) {
             </button>`;
 
         return `
-                    <label class="checklist-item ${feito ? 'feito' : ''} ${minha ? 'alocacao-minha' : bloqueada ? 'alocacao-reservada' : ''}">
+                    <label data-obrigacao-id="${esc(o.id)}" class="checklist-item ${feito ? 'feito' : ''} ${minha ? 'alocacao-minha' : bloqueada ? 'alocacao-reservada' : ''}">
                         <input type="checkbox" class="checkbox-custom" ${feito ? 'checked' : ''} ${bloqueada || (competenciaAtual === competenciaAtualBR() && !cacheBanco[o.id]) ? 'disabled' : ''}
                             onclick="event.stopPropagation(); aoClicarChecklist(${empresa.id}, '${o.id}', '${nomeObrEsc}', this)">
                         <span class="checklist-nome">${esc(o.nome)}</span>
@@ -1230,6 +1238,33 @@ function irPara(v) {
     window.location.href = 'index.html';
 }
 
+// Abertura direta a partir de uma notificação ou da lista de pendências.
+async function abrirRotinaNotificada() {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('empresa_id')) return;
+    const empresaId = Number(params.get('empresa_id'));
+    const comp = params.get('competencia') || '';
+    const obrigacaoId = params.get('obrigacao_id') || '';
+    if (!Number.isSafeInteger(empresaId) || empresaId <= 0 ||
+        !/^\d{4}-(0[1-9]|1[0-2])$/.test(comp) || comp > competenciaAtualBR()) {
+        toast('O endereço da rotina é inválido.', true);
+        return;
+    }
+    if (!empresas.some(e => e.id === empresaId)) {
+        toast('Não foi possível localizar a empresa da notificação.', true);
+        return;
+    }
+    competenciaAtual = comp;
+    atualizarSeletorCompetencia();
+    await abrirChecklist(empresaId);
+    const item = [...document.querySelectorAll('[data-obrigacao-id]')]
+        .find(linha => linha.dataset.obrigacaoId === obrigacaoId);
+    if (item && empresaAberta?.id === empresaId && competenciaAtual === comp) {
+        item.classList.add('notificacao-rotina-alvo');
+        requestAnimationFrame(() => item.scrollIntoView({block:'center', behavior:'auto'}));
+    }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
     aplicarMenu();
     atualizarSeletorCompetencia();
@@ -1237,6 +1272,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
         await Promise.all([carregarRegras(), carregarPermissaoAlocacao()]);
         await carregarEmpresasDoBanco();
+        await abrirRotinaNotificada();
     } catch (e) {
         console.error(e);
         $('corpo-rotinas').innerHTML = '<tr><td colspan="4" class="vazio"><strong>Não foi possível carregar as regras.</strong><button class="btn btn-secondary" onclick="location.reload()">Tentar novamente</button></td></tr>';
