@@ -158,12 +158,29 @@ async function lerToken(request, env, sql) {
 // ==========================================
 export default {
 
-  // Renovação automática das rotinas mensais
+  // Agendamentos independentes: renovação mensal e retenção de notificações.
   async scheduled(event, env, ctx) {
     const sql = neon(env.DATABASE_URL);
 
-    const total = await gerarRotinas(sql, competenciaAtualBR());
-    console.log('Renovação mensal:', total, 'registros gerados.');
+    if (event.cron === '0 6 * * SUN') {
+      const resultado = await sql`
+        WITH removidas AS (
+          DELETE FROM public.notificacoes
+          WHERE criada_em < NOW() - INTERVAL '31 days'
+          RETURNING id
+        ) SELECT count(*)::integer AS total FROM removidas
+      `;
+      console.log('Limpeza semanal de notificações:', resultado[0].total, 'registros removidos.');
+      return;
+    }
+
+    if (event.cron === '5 3 1 * *') {
+      const total = await gerarRotinas(sql, competenciaAtualBR());
+      console.log('Renovação mensal:', total, 'registros gerados.');
+      return;
+    }
+
+    console.warn('Agendamento desconhecido:', event.cron);
   },
 
   async fetch(request, env, ctx) {
@@ -401,6 +418,98 @@ export default {
     // ==========================================
     // ALOCAÇÃO DE ROTINAS
     const responder = (dados, status = 200) => new Response(JSON.stringify(dados), {status, headers: {'Content-Type':'application/json', ...corsHeaders}});
+    // NOTIFICAÇÕES — cada usuário consulta e marca somente os próprios avisos.
+    if (url.pathname === '/api/notificacoes' || url.pathname.startsWith('/api/notificacoes/')) {
+      const resposta = (dados, status = 200) => new Response(JSON.stringify(dados), {
+        status, headers: {'Content-Type':'application/json', 'Cache-Control':'no-store', ...corsHeaders}
+      });
+      const usuarioId = usuarioLogado.id;
+      const caminho = url.pathname;
+      const limiteSolicitado = Number(url.searchParams.get('limite') ?? 30);
+      const offsetSolicitado = Number(url.searchParams.get('offset') ?? 0);
+      const limite = Number.isSafeInteger(limiteSolicitado) ? Math.max(1, Math.min(50, limiteSolicitado)) : 30;
+      const offset = Number.isSafeInteger(offsetSolicitado) ? Math.max(0, Math.min(10000, offsetSolicitado)) : 0;
+      try {
+        if (caminho === '/api/notificacoes') {
+          if (request.method !== 'GET') return resposta({erro:'Método inválido'},405);
+          const [resumo] = await sql`
+            SELECT
+              (SELECT count(*)::integer FROM public.notificacoes
+               WHERE destinatario_id = ${usuarioId} AND lida_em IS NULL) AS nao_lidas,
+              (SELECT count(*)::integer FROM rotinas
+               WHERE alocado_para = ${usuarioId} AND NOT concluida AND NOT nao_aplicavel) AS minhas_pendentes
+          `;
+          if (url.searchParams.get('resumo') === '1') return resposta(resumo);
+
+          const linhas = await sql`
+            SELECT n.id::text AS id, n.tipo, n.criada_em, n.lida_em,
+              u.nome AS remetente_nome, r.id AS rotina_id, r.obrigacao_id,
+              r.nome AS rotina_nome, r.competencia, e.id AS empresa_id,
+              e.nome_fantasia AS empresa_nome,
+              CASE
+                WHEN r.alocado_para IS DISTINCT FROM n.destinatario_id
+                  OR r.alocado_em IS DISTINCT FROM n.criada_em THEN 'alocacao_alterada'
+                WHEN r.concluida THEN 'concluida'
+                WHEN r.nao_aplicavel THEN 'nao_aplicavel'
+                ELSE 'pendente'
+              END AS status
+            FROM public.notificacoes n
+            JOIN rotinas r ON r.id = n.rotina_id
+            JOIN empresas e ON e.id = r.empresa_id
+            LEFT JOIN usuarios u ON u.id = n.remetente_id
+            WHERE n.destinatario_id = ${usuarioId}
+            ORDER BY (n.lida_em IS NULL) DESC, n.criada_em DESC, n.id DESC
+            LIMIT ${limite + 1} OFFSET ${offset}
+          `;
+          return resposta({...resumo, notificacoes: linhas.slice(0, limite), tem_mais: linhas.length > limite});
+        }
+
+        if (caminho === '/api/notificacoes/minhas-pendentes') {
+          if (request.method !== 'GET') return resposta({erro:'Método inválido'},405);
+          const linhas = await sql`
+            SELECT r.id AS rotina_id, r.obrigacao_id, r.nome AS rotina_nome,
+              r.competencia, r.alocado_em, e.id AS empresa_id,
+              e.nome_fantasia AS empresa_nome, u.nome AS remetente_nome
+            FROM rotinas r
+            JOIN empresas e ON e.id = r.empresa_id
+            LEFT JOIN usuarios u ON u.id = r.alocado_por
+            WHERE r.alocado_para = ${usuarioId} AND NOT r.concluida AND NOT r.nao_aplicavel
+            ORDER BY r.competencia DESC, e.nome_fantasia, r.nome, r.id
+            LIMIT ${limite + 1} OFFSET ${offset}
+          `;
+          return resposta({pendencias: linhas.slice(0, limite), tem_mais: linhas.length > limite});
+        }
+
+        if (caminho === '/api/notificacoes/ler-todas') {
+          if (request.method !== 'POST') return resposta({erro:'Método inválido'},405);
+          await sql`
+            UPDATE public.notificacoes SET lida_em = NOW()
+            WHERE destinatario_id = ${usuarioId} AND lida_em IS NULL
+          `;
+          return resposta({sucesso:true});
+        }
+
+        const alvo = caminho.match(/^\/api\/notificacoes\/(\d{1,19})\/ler$/);
+        if (alvo) {
+          if (request.method !== 'POST') return resposta({erro:'Método inválido'},405);
+          const id = alvo[1];
+          if (BigInt(id) <= 0n || BigInt(id) > 9223372036854775807n)
+            return resposta({erro:'Identificação inválida'},400);
+          const linhas = await sql`
+            UPDATE public.notificacoes SET lida_em = COALESCE(lida_em, NOW())
+            WHERE id = ${id}::bigint AND destinatario_id = ${usuarioId}
+            RETURNING id::text AS id, lida_em
+          `;
+          if (!linhas.length) return resposta({erro:'Notificação não encontrada'},404);
+          return resposta({sucesso:true, notificacao:linhas[0]});
+        }
+        return resposta({erro:'Rota não encontrada'},404);
+      } catch (erro) {
+        console.error('Erro nas notificações:', erro);
+        return resposta({erro:'Erro ao processar notificações'},500);
+      }
+    }
+
     // REGRAS — leitura compartilhada, edição restrita à permissão existente.
     if (url.pathname === '/api/regras') {
       try {
@@ -539,6 +648,10 @@ export default {
             ), registro AS (
               INSERT INTO rotinas_log (empresa_id, obrigacao_id, competencia, acao, usuario_id, usuario_nome, valor)
               SELECT empresa_id, obrigacao_id, competencia, 'alocou', ${usuarioLogado.id}, ${usuarioLogado.nome}, 'Alocou para ' || destino_nome FROM alterada
+            ), notificacao AS (
+              INSERT INTO public.notificacoes (destinatario_id, remetente_id, rotina_id, tipo, criada_em)
+              SELECT alocado_para, alocado_por, id, 'alocacao', alocado_em FROM alterada
+              ON CONFLICT (destinatario_id, rotina_id, criada_em) DO NOTHING
             ) SELECT * FROM alterada`;
           if (!resultado.length) return responder({erro:'Rotina indisponível, inexistente ou usuário inválido'}, 409);
           return responder({sucesso:true, rotina:resultado[0]});
