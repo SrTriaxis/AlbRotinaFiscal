@@ -5,6 +5,8 @@ CREATE SEQUENCE public.empresas_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXV
 
 CREATE SEQUENCE public.empresas_log_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
 
+CREATE SEQUENCE public.notificacoes_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
+
 CREATE SEQUENCE public.parcelamentos_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
 
 CREATE SEQUENCE public.parcelamentos_log_id_seq AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1;
@@ -120,6 +122,18 @@ CREATE TABLE public.empresas_log (
   CONSTRAINT empresas_log_pkey PRIMARY KEY (id)
 );
 
+CREATE TABLE public.notificacoes (
+  id bigint DEFAULT nextval('notificacoes_id_seq'::regclass) NOT NULL,
+  destinatario_id integer NOT NULL,
+  remetente_id integer,
+  rotina_id integer NOT NULL,
+  tipo character varying(30) DEFAULT 'alocacao'::character varying NOT NULL,
+  criada_em timestamp with time zone DEFAULT now() NOT NULL,
+  lida_em timestamp with time zone,
+  CONSTRAINT notificacoes_destinatario_id_rotina_id_criada_em_key UNIQUE (destinatario_id, rotina_id, criada_em),
+  CONSTRAINT notificacoes_pkey PRIMARY KEY (id)
+);
+
 CREATE TABLE public.parcelamentos (
   id bigint DEFAULT nextval('parcelamentos_id_seq'::regclass) NOT NULL,
   empresa_id integer NOT NULL,
@@ -226,6 +240,12 @@ CREATE TABLE public.usuarios (
 );
 
 -- Foreign keys
+ALTER TABLE public.notificacoes ADD CONSTRAINT notificacoes_destinatario_id_fkey FOREIGN KEY (destinatario_id) REFERENCES usuarios(id) ON DELETE CASCADE;
+
+ALTER TABLE public.notificacoes ADD CONSTRAINT notificacoes_remetente_id_fkey FOREIGN KEY (remetente_id) REFERENCES usuarios(id) ON DELETE SET NULL;
+
+ALTER TABLE public.notificacoes ADD CONSTRAINT notificacoes_rotina_id_fkey FOREIGN KEY (rotina_id) REFERENCES rotinas(id) ON DELETE CASCADE;
+
 ALTER TABLE public.parcelamentos ADD CONSTRAINT parcelamentos_empresa_id_fkey FOREIGN KEY (empresa_id) REFERENCES empresas(id);
 
 ALTER TABLE public.permissoes_usuarios ADD CONSTRAINT permissoes_usuarios_usuario_id_fkey FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE;
@@ -240,6 +260,12 @@ CREATE INDEX idx_empresas_log_empresa ON public.empresas_log USING btree (empres
 CREATE INDEX idx_empresas_nome ON public.empresas USING btree (lower((nome_fantasia)::text));
 
 CREATE INDEX idx_empresas_regime ON public.empresas USING btree (regime);
+
+CREATE INDEX idx_notificacoes_criada_em ON public.notificacoes USING btree (criada_em);
+
+CREATE INDEX idx_notificacoes_destinatario ON public.notificacoes USING btree (destinatario_id, criada_em DESC);
+
+CREATE INDEX idx_notificacoes_nao_lidas ON public.notificacoes USING btree (destinatario_id) WHERE (lida_em IS NULL);
 
 CREATE INDEX idx_parcelamentos_empresa_competencia ON public.parcelamentos USING btree (empresa_id, competencia);
 
