@@ -13,10 +13,22 @@
       const r = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
       if (!r.ok) { window.location.href = 'login.html'; return; }
       const usuario = await r.json();
+      
       if (!usuario.is_master) {
-        window.location.href = 'index.html';
-        return;
+          const ocultarMenuMaster = () => {
+              document.querySelectorAll('[data-so-master]').forEach(el => {
+                  el.style.display = 'none';
+              });
+          };
+
+          if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', ocultarMenuMaster);
+          } else {
+              ocultarMenuMaster();
+          }
       }
+
+      
     } catch (e) {
       window.location.href = 'login.html';
     }
@@ -143,6 +155,57 @@ h1 { font-family: var(--titulo); font-weight: 700; font-size: 2.25rem; line-heig
 .td-progresso .barra-progresso { width: 120px; margin-bottom: 0; }
 .td-progresso span { font-size: .85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 
+/* ---------- Filtros do detalhamento por empresa ---------- */
+.detalhe-cabecalho {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 12px; padding: 20px 24px 12px;
+}
+.detalhe-contagem { color: var(--ink-2); font-size: .85rem; }
+.detalhe-filtros {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 12px 20px; padding: 0 24px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.detalhe-status {
+  display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg);
+}
+.detalhe-status button {
+  min-height: 34px; padding: 0 15px; border: 1px solid transparent;
+  background: transparent; color: var(--ink-2); border-radius: 7px;
+  font-size: .86rem; font-weight: 600; cursor: pointer;
+}
+.detalhe-status button:hover:not(:disabled) {
+  color: var(--ink); background: var(--surface-2);
+}
+.detalhe-status button[aria-pressed="true"] {
+  background: var(--accent); border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.detalhe-status button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent); color: var(--accent-ink);
+}
+.detalhe-regime {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  color: var(--ink-2); font-size: .86rem; font-weight: 600;
+}
+.detalhe-regime select {
+  min-height: 42px; max-width: 100%; padding: 0 12px;
+  color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line-forte); border-radius: 9px;
+  font: inherit;
+}
+.detalhe-status button:disabled, .detalhe-regime select:disabled {
+  opacity: .5; cursor: not-allowed;
+}
+@media (max-width: 760px) {
+  .detalhe-cabecalho { padding: 16px 16px 12px; }
+  .detalhe-filtros { padding: 0 16px 16px; }
+  .detalhe-regime { width: 100%; }
+  .detalhe-regime select { flex: 1; min-width: 0; }
+}
+
 /* ---------- Seletor de Competência ---------- */
 .seletor-competencia {
   display: inline-flex;
@@ -227,9 +290,9 @@ h1 { font-family: var(--titulo); font-weight: 700; font-size: 2.25rem; line-heig
     <button class="nav-item" data-view="dashboard" aria-current="page" title="Dashboard" onclick="irPara('dashboard')"><svg class="i"><use href="#i-pie"/></svg><span class="rotulo">Dashboard</span></button>
     <button class="nav-item" data-view="empresas" title="Cadastro de empresa" onclick="irPara('empresas')"><svg class="i"><use href="#i-building"/></svg><span class="rotulo">Cadastro de empresa</span></button>
     <button class="nav-item" data-view="rotinas" title="Rotinas fiscais" onclick="irPara('rotinas')"><svg class="i"><use href="#i-tasks"/></svg><span class="rotulo">Rotinas fiscais</span></button>
-    <button class="nav-item" data-view="regras" title="Regras" onclick="irPara('regras')"><svg class="i"><use href="#i-sliders"/></svg><span class="rotulo">Regras</span></button>
+    <button class="nav-item" data-view="regras" data-so-master title="Regras" onclick="irPara('regras')"><svg class="i"><use href="#i-sliders"/></svg><span class="rotulo">Regras</span></button>
     <button class="nav-item" data-view="usuarios" data-so-master title="Usuários" onclick="irPara('usuarios')"><svg class="i"><use href="#i-user"/></svg><span class="rotulo">Usuários</span></button>
-    <button class="nav-item" data-view="permissoes" data-so-master title="Permissões" onclick="irPara('permissoes')"><svg class="i"><use href="#i-shield"/></svg><span class="rotulo">Permissões</span></button>
+    
   </nav>
 
   <div class="nav-base">
@@ -299,8 +362,25 @@ h1 { font-family: var(--titulo); font-weight: 700; font-size: 2.25rem; line-heig
     </div>
 
     <div class="card-dash" style="padding: 0;">
-      <div style="padding: 20px 24px; border-bottom: 1px solid var(--line);">
+      <div class="detalhe-cabecalho">
         <h3 style="margin-bottom: 0;">Detalhamento por Empresa</h3>
+        <span class="detalhe-contagem" id="dash-detalhe-contagem" aria-live="polite"></span>
+      </div>
+      <div class="detalhe-filtros" aria-label="Filtros do detalhamento por empresa">
+        <div class="detalhe-status" role="group" aria-label="Situação das empresas">
+          <button type="button" data-filtro-status="pronto" aria-pressed="false" onclick="filtrarDetalhamentoStatus('pronto')" disabled>Pronto</button>
+          <button type="button" data-filtro-status="pendente" aria-pressed="false" onclick="filtrarDetalhamentoStatus('pendente')" disabled>Pendente</button>
+          <button type="button" data-filtro-status="tudo" aria-pressed="true" onclick="filtrarDetalhamentoStatus('tudo')" disabled>Tudo</button>
+        </div>
+        <label class="detalhe-regime" for="dash-filtro-regime">
+          Regime
+          <select id="dash-filtro-regime" onchange="renderizarDetalhamentoEmpresas()" disabled>
+            <option value="">Todos os regimes</option>
+            <option value="Simples Nacional">Simples Nacional</option>
+            <option value="Lucro Presumido">Lucro Presumido</option>
+            <option value="Lucro Real">Lucro Real</option>
+          </select>
+        </label>
       </div>
       <div style="overflow-x: auto;">
         <table class="tabela-dash">
@@ -412,9 +492,80 @@ function atualizarSeletorCompetencia() {
 // LÓGICA DO DASHBOARD
 // =====================================================
 let dashboardToken = 0;
+let empresasDetalhamento = null;
+let filtroDetalhamentoStatus = 'tudo';
+
+function habilitarFiltrosDetalhamento(habilitado) {
+    document.querySelectorAll('[data-filtro-status]').forEach(btn => {
+        btn.disabled = !habilitado;
+    });
+    $('dash-filtro-regime').disabled = !habilitado;
+}
+
+function filtrarDetalhamentoStatus(status) {
+    if (!['pronto', 'pendente', 'tudo'].includes(status)) return;
+    filtroDetalhamentoStatus = status;
+    document.querySelectorAll('[data-filtro-status]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.filtroStatus === status));
+    });
+    renderizarDetalhamentoEmpresas();
+}
+
+function empresaEstaPronta(empresa) {
+    // Usa contagem exata e não o percentual arredondado.
+    // Sem obrigações ou com regras ainda não configuradas não é "Pronto".
+    return empresa.total > 0 && empresa.feitas === empresa.total && !empresa.regrasPendentes;
+}
+
+function renderizarDetalhamentoEmpresas() {
+    if (!Array.isArray(empresasDetalhamento)) return;
+
+    const regime = $('dash-filtro-regime').value;
+    const empresasFiltradas = empresasDetalhamento.filter(e => {
+        const pronto = empresaEstaPronta(e);
+        const statusOk = filtroDetalhamentoStatus === 'tudo' ||
+            (filtroDetalhamentoStatus === 'pronto' && pronto) ||
+            (filtroDetalhamentoStatus === 'pendente' && !pronto);
+        return (!regime || e.regime === regime) && statusOk;
+    });
+
+    $('dash-detalhe-contagem').textContent = `${empresasFiltradas.length} de ${empresasDetalhamento.length} empresas`;
+
+    if (!empresasFiltradas.length) {
+        const mensagem = empresasDetalhamento.length === 0
+            ? 'Nenhuma empresa cadastrada.'
+            : 'Nenhuma empresa encontrada com os filtros selecionados.';
+        $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--ink-2);">${mensagem}</td></tr>`;
+        return;
+    }
+
+    $('dash-tabela-corpo').innerHTML = empresasFiltradas.map(e => `
+            <tr>
+                <td>
+                    <div class="empresa">
+                        <div class="sigla" aria-hidden="true">${esc(sigla(e.nome_fantasia || e.nomeFantasia))}</div>
+                        <div><strong>${esc(e.nome_fantasia || e.nomeFantasia)}</strong></div>
+                    </div>
+                </td>
+                <td><span class="badge r-${REGIMES[e.regime] || 'neutro'}">${esc(e.regime)}</span></td>
+                <td>
+                    <div class="td-progresso">
+                        <div class="barra-progresso">
+                            <div class="barra-preenchida" style="width: ${e.pct}%"></div>
+                        </div>
+                        <span>${e.feitas}/${e.total} (${e.pct}%)${e.regrasPendentes ? " · parcial" : e.total === 0 ? " · sem obrigações" : ""}</span>
+                    </div>
+                </td>
+            </tr>
+        `).join('');
+}
+
 async function carregarDashboard() {
     const token = ++dashboardToken;
     const comp = competenciaAtual;
+    empresasDetalhamento = null;
+    habilitarFiltrosDetalhamento(false);
+    $('dash-detalhe-contagem').textContent = '';
     function limparIndicadores() {
         for (const id of ["dash-conclusao", "dash-feitas", "dash-pendentes"]) $(id).textContent = "—";
         $("dash-barra-geral").style.width = "0%";
@@ -441,7 +592,9 @@ async function carregarDashboard() {
         if (token !== dashboardToken) return;
 
         if (dadosEmpresas.length === 0) {
-            $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--ink-2);">Nenhuma empresa cadastrada.</td></tr>`;
+            empresasDetalhamento = [];
+            habilitarFiltrosDetalhamento(true);
+            renderizarDetalhamentoEmpresas();
             for (const id of ["dash-feitas", "dash-pendentes"]) $(id).textContent = "0";
             $("dash-conclusao").textContent = "0%";
             $("dash-conclusao-sub").textContent = "0 de 0 obrigações concluídas";
@@ -521,30 +674,17 @@ async function carregarDashboard() {
             `;
         }).join('');
 
-        // 6. Renderiza Tabela de Empresas
-        $('dash-tabela-corpo').innerHTML = empresasProcessadas.map(e => `
-            <tr>
-                <td>
-                    <div class="empresa">
-                        <div class="sigla" aria-hidden="true">${esc(sigla(e.nome_fantasia || e.nomeFantasia))}</div>
-                        <div><strong>${esc(e.nome_fantasia || e.nomeFantasia)}</strong></div>
-                    </div>
-                </td>
-                <td><span class="badge r-${REGIMES[e.regime] || 'neutro'}">${esc(e.regime)}</span></td>
-                <td>
-                    <div class="td-progresso">
-                        <div class="barra-progresso">
-                            <div class="barra-preenchida" style="width: ${e.pct}%"></div>
-                        </div>
-                        <span>${e.feitas}/${e.total} (${e.pct}%)${e.regrasPendentes ? " · parcial" : ""}</span>
-                    </div>
-                </td>
-            </tr>
-        `).join('');
+        // 6. Atualiza a tabela com os filtros atuais, sem consultar a API novamente.
+        empresasDetalhamento = empresasProcessadas;
+        habilitarFiltrosDetalhamento(true);
+        renderizarDetalhamentoEmpresas();
 
     } catch (erro) {
         if (token !== dashboardToken) return;
         limparIndicadores();
+        empresasDetalhamento = null;
+        habilitarFiltrosDetalhamento(false);
+        $('dash-detalhe-contagem').textContent = '';
         console.error(erro);
         toast("Erro ao carregar os dados do dashboard.", true);
         $('dash-tabela-corpo').innerHTML = `<tr><td colspan="3" style="text-align:center; padding: 40px; color: var(--perigo);">Erro ao carregar dados. Verifique a conexão.</td></tr>`;

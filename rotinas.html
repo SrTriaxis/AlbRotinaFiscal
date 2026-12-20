@@ -234,9 +234,9 @@
     <button class="nav-item" data-view="dashboard" title="Dashboard" onclick="irPara('dashboard')"><svg class="i"><use href="#i-pie"/></svg><span class="rotulo">Dashboard</span></button>
     <button class="nav-item" data-view="empresas" title="Cadastro de empresa" onclick="irPara('empresas')"><svg class="i"><use href="#i-building"/></svg><span class="rotulo">Cadastro de empresa</span></button>
     <button class="nav-item" data-view="rotinas" aria-current="page" title="Rotinas fiscais" onclick="irPara('rotinas')"><svg class="i"><use href="#i-tasks"/></svg><span class="rotulo">Rotinas fiscais</span></button>
-    <button class="nav-item" data-view="regras" title="Regras" onclick="irPara('regras')"><svg class="i"><use href="#i-sliders"/></svg><span class="rotulo">Regras</span></button>
+    <button class="nav-item" data-view="regras" data-so-master title="Regras" onclick="irPara('regras')"><svg class="i"><use href="#i-sliders"/></svg><span class="rotulo">Regras</span></button>
     <button class="nav-item" data-view="usuarios" data-so-master title="Usuários" onclick="irPara('usuarios')"><svg class="i"><use href="#i-user"/></svg><span class="rotulo">Usuários</span></button>
-    <button class="nav-item" data-view="permissoes" data-so-master title="Permissões" onclick="irPara('permissoes')"><svg class="i"><use href="#i-shield"/></svg><span class="rotulo">Permissões</span></button>
+    
   </nav>
   <div class="nav-base">
     <button class="nav-item btn-sair"
@@ -373,6 +373,34 @@
     <button class="btn btn-secondary" onclick="fecharModalDas()">Cancelar</button>
     <button class="btn btn-primary" onclick="confirmarModalDas()">Confirmar</button>
   </div>
+</dialog>
+
+<!-- Dialog Alíquota ISS -->
+<dialog id="dlg-iss" aria-labelledby="iss-titulo">
+    <h2 id="iss-titulo">Alíquota ISS</h2>
+    <p>Informe o percentual da alíquota.</p>
+
+    <div class="campo-iss-modal">
+        <input type="text"
+               id="input-iss-modal"
+               inputmode="decimal"
+               placeholder="0,00"
+               aria-label="Percentual do ISS"
+               oninput="this.value = this.value.replace(/\./g, ',')">
+        <span>%</span>
+    </div>
+
+    <div class="botoes-form">
+        <button class="btn btn-secondary"
+                onclick="fecharModalIss()">
+            Cancelar
+        </button>
+
+        <button class="btn btn-primary"
+                onclick="confirmarModalIss()">
+            Confirmar
+        </button>
+    </div>
 </dialog>
 
 <!-- Dialog Confirmação de Desmarcação -->
